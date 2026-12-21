@@ -156,6 +156,9 @@ summary { cursor: pointer; min-height: 32px; padding: 4px 0; }
     skLink: function (id, k) { return id + "：answers." + k + " 有不合規定的連結，已移除"; },
     progress: function (done, total) { return "已回覆 " + done + " / " + total; },
     groupCount: function (done, total) { return done + " / " + total + " 已回覆"; },
+    bulkBtn: function (n) { return "其餘 " + n + " 項全部核准"; },
+    bulkAsk: function (n) { return "確定把這 " + n + " 項全部核准？"; },
+    bulkOk: "確定", bulkNo: "取消",
     otherGroup: "其他",
     filters: { all: "全部", open: "未回覆", discuss: "討論中", unclear: "看不懂" },
     kind: { approve: "核准", choose: "選方向", supply: "補資料" },
@@ -484,6 +487,46 @@ summary { cursor: pointer; min-height: 32px; padding: 4px 0; }
 
   // ===== 7. 頁首、分組、進度、篩選 =====
   var groupCounters = {};
+  // 批次核准：只收 approve 類、未標 no_bulk、尚未回覆（含只留言）且不是過期的項目
+  function bulkIds(c) {
+    return c.ids.filter(function (id) {
+      var it = itemById[id];
+      return it.type === "approve" && !it.no_bulk && stateOf(id) === "open" && !hasContent(replyOf(id));
+    });
+  }
+  function closeBulk(c) {
+    c.box.hidden = true;
+    c.bulkBtn.hidden = bulkIds(c).length === 0;
+  }
+  function updateBulk(c) {
+    var n = bulkIds(c).length;
+    c.bulkBtn.textContent = STR.bulkBtn(n);
+    if (!n) c.box.hidden = true;
+    c.bulkBtn.hidden = n === 0 || !c.box.hidden;
+  }
+  function buildBulk(c, gid) {
+    var wrap = el("div", { class: "bulk" });
+    var btn = el("button", { type: "button", class: "toggle", "data-bulk-group": gid });
+    var box = el("span", { class: "bulk-box", hidden: "" });
+    var q = el("span", { class: "bulk-ask" });
+    var ok = el("button", { type: "button", "data-bulk-confirm": "", text: STR.bulkOk });
+    var no = el("button", { type: "button", "data-bulk-cancel": "", text: STR.bulkNo });
+    box.appendChild(q); box.appendChild(ok); box.appendChild(no);
+    wrap.appendChild(btn); wrap.appendChild(box);
+    c.bulkBtn = btn; c.box = box;
+    btn.addEventListener("click", function () {
+      q.textContent = STR.bulkAsk(bulkIds(c).length) + " ";
+      box.hidden = false; btn.hidden = true;
+    });
+    no.addEventListener("click", function () { closeBulk(c); });
+    ok.addEventListener("click", function () {
+      var ids = bulkIds(c);
+      box.hidden = true;
+      ids.forEach(function (id) { RP.setReply(id, { choice: "approve", bulk: true }); });
+      updateBulk(c);
+    });
+    return wrap;
+  }
   function updateSummary() {
     var done = 0;
     items.forEach(function (it) { if (stateOf(it.id) === "answered") done++; });
@@ -492,6 +535,7 @@ summary { cursor: pointer; min-height: 32px; padding: 4px 0; }
       var c = groupCounters[g], d = 0;
       c.ids.forEach(function (id) { if (stateOf(id) === "answered") d++; });
       c.node.textContent = STR.groupCount(d, c.ids.length);
+      if (c.bulkBtn) updateBulk(c);
     });
   }
   // 篩選只在按篩選鈕與整頁重繪時套用；填寫中的卡片不會因為狀態改變而消失
@@ -541,10 +585,14 @@ summary { cursor: pointer; min-height: 32px; padding: 4px 0; }
       });
       if (!mine.length) return;
       var count = el("span", { class: "group-count" });
-      groupCounters[g.id || "\u0000other"] = { ids: mine.map(function (i) { return i.id; }), node: count };
+      var gc = { ids: mine.map(function (i) { return i.id; }), node: count };
+      groupCounters[g.id || "\u0000other"] = gc;
       main.appendChild(el("div", { class: "group-head" }, [
         el("h2", { class: "group-title", text: g.title }), count
       ]));
+      var bulkRow = buildBulk(gc, g.id);
+      main.appendChild(bulkRow);
+      updateBulk(gc);
       mine.forEach(function (it) {
         var c = buildCard(it);
         cards[it.id] = c;
