@@ -170,3 +170,32 @@ def test_allowed_choice_unhashable_option_id(items_basic):
     c["options"] = [{"id": ["x"], "label": "y"}, {"id": "ok", "label": "z"}]
     assert allowed_choice(c, "opt:x") is False
     assert allowed_choice(c, "opt:ok") is True
+
+
+@pytest.mark.parametrize("src", ["../x.png", "sub/../../x.png", "C:/x.png", "/etc/x.png", "\\\\host\\s\\x.png"])
+def test_local_image_must_stay_inside_page_folder(items_basic, tmp_page, src):
+    (tmp_page.parent / "x.png").write_bytes(b"x")
+    first(items_basic, "supply")["images"] = [{"src": src}]
+    errors, _ = validate_items(items_basic, tmp_page)
+    assert any("頁面資料夾" in e for e in errors), errors
+
+
+@pytest.mark.parametrize("mutate", [
+    lambda d: first(d, "approve").update(evidence="x"),
+    lambda d: first(d, "approve").update(evidence=["x"]),
+    lambda d: first(d, "approve").update(evidence=[{"text": 5}]),
+    lambda d: first(d, "approve").update(evidence=[{"text": "a", "url": 3}]),
+    lambda d: first(d, "approve").update(evidence=[{"text": "a", "read": []}]),
+    lambda d: first(d, "supply").update(images=[{"src": "img.png", "caption": 3}]),
+    lambda d: d["groups"][0].update(title=""),
+    lambda d: d["groups"][0].update(title=5),
+])
+def test_evidence_caption_group_title_types(items_basic, tmp_page, mutate):
+    mutate(items_basic)
+    errors, _ = validate_items(items_basic, tmp_page)
+    assert errors
+
+
+def test_valid_evidence_and_caption_pass(items_basic, tmp_page):
+    errors, _ = validate_items(items_basic, tmp_page)
+    assert errors == []

@@ -1,0 +1,23 @@
+<!DOCTYPE html>
+<html lang="zh-Hant">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>回覆頁</title>
+</head>
+<body>
+<h1 id="rp-title"></h1>
+<p id="rp-count"></p>
+<script id="rp-data" type="application/json">/*__RP_DATA__*/</script>
+<script>
+(function () {
+  "use strict";
+  var STR = { count: function (n) { return "共 " + n + " 項"; } };
+  var data = JSON.parse(document.getElementById("rp-data").textContent);
+  document.title = data.page.title;
+  document.getElementById("rp-title").textContent = data.page.title;
+  document.getElementById("rp-count").textContent = STR.count(data.items.length);
+})();
+</script>
+</body>
+</html>

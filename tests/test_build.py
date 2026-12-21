@@ -1,0 +1,110 @@
+import json
+import re
+import subprocess
+import sys
+from pathlib import Path
+
+import pytest
+
+from build import BuildError, build_page
+
+ROOT = Path(__file__).resolve().parent.parent
+
+
+def embedded(html_path):
+    html = html_path.read_text(encoding="utf-8")
+    m = re.search(r'<script id="rp-data" type="application/json">(.*?)</script>', html, re.S)
+    return json.loads(m.group(1)), m.group(1)
+
+
+def edit_items(page, fn):
+    p = page / "items.json"
+    d = json.loads(p.read_text(encoding="utf-8"))
+    fn(d)
+    p.write_text(json.dumps(d, ensure_ascii=False, indent=2), encoding="utf-8")
+
+
+def test_build_writes_html_and_snapshot(tmp_page):
+    r = build_page(tmp_page)
+    assert r.html_path == tmp_page / "review.html"
+    assert (tmp_page / "review.html").exists()
+    assert (tmp_page / "rounds/r1/items.json").read_bytes() == (tmp_page / "items.json").read_bytes()
+    assert (tmp_page / "rounds/r1/review.html").exists()
+    assert r.snapshot_dir == tmp_page / "rounds/r1"
+
+
+def test_embedded_data_has_hash_and_no_refs(tmp_page):
+    build_page(tmp_page)
+    data, _ = embedded(tmp_page / "review.html")
+    assert data["format"] == "reply-page/1"
+    assert data["items"]
+    for it in data["items"]:
+        assert re.fullmatch(r"[0-9a-f]{16}", it["hash"])
+        assert "refs" not in it
+
+
+def test_lt_is_escaped(tmp_page):
+    edit_items(tmp_page, lambda d: d["items"][0].update(question="</script><b>x"))
+    build_page(tmp_page)
+    data, raw = embedded(tmp_page / "review.html")
+    assert "</script><b>" not in raw and "<" not in raw
+    assert data["items"][0]["question"] == "</script><b>x"
+
+
+def test_invalid_items_write_nothing(tmp_page):
+    edit_items(tmp_page, lambda d: d["items"][0].pop("question"))
+    with pytest.raises(BuildError) as ei:
+        build_page(tmp_page)
+    assert ei.value.errors
+    assert not (tmp_page / "review.html").exists()
+    assert not (tmp_page / "rounds").exists()
+
+
+def test_snapshot_refuses_changed_same_round(tmp_page):
+    build_page(tmp_page)
+    edit_items(tmp_page, lambda d: d["items"][0].update(question="換個問法？"))
+    with pytest.raises(BuildError) as ei:
+        build_page(tmp_page)
+    assert any("round" in e for e in ei.value.errors)
+    edit_items(tmp_page, lambda d: d["page"].update(round=2))
+    snap1 = (tmp_page / "rounds/r1/items.json").read_bytes()
+    build_page(tmp_page)
+    assert (tmp_page / "rounds/r1/items.json").read_bytes() == snap1
+    assert (tmp_page / "rounds/r2/items.json").exists()
+
+
+def test_rebuild_same_content_is_ok(tmp_page):
+    build_page(tmp_page)
+    build_page(tmp_page)
+
+
+def test_local_image_embedded_as_data_uri(tmp_page):
+    r = build_page(tmp_page)
+    data, _ = embedded(tmp_page / "review.html")
+    srcs = [i["src"] for it in data["items"] for i in it.get("images", [])]
+    assert srcs and all(s.startswith("data:image/png;base64,") for s in srcs)
+    assert len([w for w in r.warnings if "隱私" in w]) == 1
+
+
+def test_image_size_limit(tmp_page):
+    (tmp_page / "img.png").write_bytes(b"\0" * (5 * 1024 * 1024 + 1))
+    with pytest.raises(BuildError):
+        build_page(tmp_page)
+    assert not (tmp_page / "review.html").exists()
+
+
+def test_custom_out_path(tmp_page, tmp_path):
+    out = tmp_path / "o" / "x.html"
+    r = build_page(tmp_page, out=out)
+    assert out.exists() and r.html_path == out
+
+
+def test_cli_exit_codes(tmp_page):
+    cmd = ["uv", "run", "--no-project", "python", "-I", "skill/scripts/build.py", str(tmp_page)]
+    ok = subprocess.run(cmd, cwd=ROOT, capture_output=True, text=True, encoding="utf-8")
+    assert ok.returncode == 0, ok.stderr
+    assert "review.html" in ok.stdout
+    edit_items(tmp_page, lambda d: d["items"][0].pop("question"))
+    bad = subprocess.run(cmd, cwd=ROOT, capture_output=True, text=True, encoding="utf-8")
+    assert bad.returncode == 1
+    assert "question" in bad.stderr

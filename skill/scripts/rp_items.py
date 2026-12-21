@@ -37,6 +37,18 @@ def _is_local_src(src: str) -> bool:
     return "://" not in src and not src.lower().startswith(("data:", "javascript:"))
 
 
+def local_path_inside(base_dir: Path, src: str) -> bool:
+    """本機圖片路徑必須是相對路徑，且解析後仍在頁面資料夾內。"""
+    if not src or src.startswith(("/", "\\")) or re.match(r"^[A-Za-z]:", src):
+        return False
+    base = Path(base_dir).resolve()
+    try:
+        (base / src).resolve().relative_to(base)
+    except ValueError:
+        return False
+    return True
+
+
 def _file_sha256(path: Path) -> str:
     return hashlib.sha256(path.read_bytes()).hexdigest()
 
@@ -112,8 +124,11 @@ def validate_items(data: dict, base_dir: Path, jargon: list[str] = ()) -> tuple[
     for gi, g in enumerate(groups):
         if not isinstance(g, dict):
             errors.append(f"groups 第 {gi + 1} 項必須是物件")
-        elif isinstance(g.get("id"), str):
-            group_ids.add(g["id"])
+        else:
+            if isinstance(g.get("id"), str):
+                group_ids.add(g["id"])
+            if not _nes(g.get("title")):
+                errors.append(f"groups 第 {gi + 1} 項缺少 title（需為非空文字）")
     seen: set[str] = set()
 
     scan = [("page.title", page.get("title")), ("page.intro", page.get("intro"))]
@@ -182,13 +197,26 @@ def validate_items(data: dict, base_dir: Path, jargon: list[str] = ()) -> tuple[
             if not isinstance(img, dict) or not isinstance(img.get("src", ""), str):
                 errors.append(f"{label}：images 每項必須是物件，且 src 為文字")
                 continue
+            if not isinstance(img.get("caption", ""), str):
+                errors.append(f"{label}：images 的 caption 必須是文字")
             src = img.get("src", "")
             if is_https(src):
                 continue
             if not _is_local_src(src):
                 errors.append(f"{label}：images 的 src 只接受 https:// 或本機檔案：{src}")
+            elif not local_path_inside(base_dir, src):
+                errors.append(f"{label}：images 的本機檔案必須在頁面資料夾內（不可用絕對路徑或 ..）：{src}")
             elif not (base_dir / src).is_file():
                 errors.append(f"{label}：images 的本機檔案不存在：{src}")
+
+        ev = item.get("evidence", [])
+        if not isinstance(ev, list):
+            errors.append(f"{label}：evidence 必須是清單")
+        else:
+            for e in ev:
+                if (not isinstance(e, dict) or not isinstance(e.get("text"), str)
+                        or not isinstance(e.get("url", ""), str) or not isinstance(e.get("read", ""), str)):
+                    errors.append(f"{label}：evidence 每項需是物件，text 為文字，url、read 若有也要是文字")
 
         for key in ("question", "where"):
             scan.append((f"{label}.{key}", item.get(key)))
