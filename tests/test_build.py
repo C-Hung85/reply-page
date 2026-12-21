@@ -181,3 +181,9 @@ def test_same_round_check_uses_hashes_json(tmp_page):
     (tmp_page / "img.png").write_bytes(b"different image bytes")
     with pytest.raises(BuildError):
         build_page(tmp_page)
+
+
+def test_template_script_has_no_regex_lookbehind():
+    """iOS Safari 16.4 以前不支援 lookbehind，整段腳本會因語法錯誤而無法執行。"""
+    html = (ROOT / "skill" / "template.html").read_text(encoding="utf-8")
+    assert "(?<=" not in html and "(?<!" not in html
