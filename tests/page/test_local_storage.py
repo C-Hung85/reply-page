@@ -336,3 +336,21 @@ def test_links_field_warns_and_reload_reports_dropped(browser_page, page_html):
     report = p.locator("#rp-import-report").inner_text()
     assert "http://bad.example/x" in report
     assert p.evaluate("RP.state['s-1'].answers.img") == ["https://ok.example/a.png"]
+
+
+# ---- 小問題修正（M9）：過長連結的訊息與 rp_replies 一致 ----
+
+LONG_URL = "https://e.com/" + "a" * 2000
+
+
+def test_long_link_messages_match_scripts(browser_page, page_html):
+    p = browser_page
+    p.goto(page_html)
+    upload(p, reply_file(p, {"s-1": {"answers": {"img": [LONG_URL, "http://bad.example/x", "https://ok.example/a.png"]}}}))
+    report = p.locator("#rp-import-report").inner_text()
+    # 與 rp_replies._clean_answers 同一格式（tests/test_readback.py 檢查腳本端）
+    assert f"s-1：answers.img 有連結超過 2000 字，已移除：{LONG_URL[:60]}" in report
+    assert "s-1：answers.img 有非 https 連結，已移除：http://bad.example/x" in report
+    ta = card(p, "s-1").locator('[data-ask="img"]')
+    ta.fill("https://ok.example/a.png\n" + LONG_URL)
+    assert "第 2 行連結超過 2000 字" in card(p, "s-1").locator("[data-link-warn]").inner_text()

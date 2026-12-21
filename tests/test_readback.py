@@ -422,3 +422,19 @@ def test_db_export_requires_round(tmp_page, capsys):
     assert _run(tmp_page, FIXTURES / "dblist_sample.jsonl") == 1
     assert "--round" in capsys.readouterr().err
     assert _files(tmp_page) == []
+
+
+# ---- 小問題修正（M9）：過長連結的訊息與頁面一致 ----
+
+LONG_URL = "https://e.com/" + "a" * 2000
+
+
+def test_long_link_message_matches_page(tmp_page):
+    build_page(tmp_page)
+    snap = rp_replies.load_snapshot(tmp_page, 1)
+    r = _reply()
+    r["replies"]["s-1"]["answers"] = {"img": [LONG_URL, "http://bad.example/x"]}
+    _, skipped = rp_replies.validate_reply(r, snap)
+    # 與 template.html 的 STR.skLinkLong / STR.skLinkNotHttps 同一格式（tests/page/test_local_storage.py 檢查頁面端）
+    assert f"s-1：answers.img 有連結超過 2000 字，已移除：{LONG_URL[:60]}" in skipped
+    assert "s-1：answers.img 有非 https 連結，已移除：http://bad.example/x" in skipped

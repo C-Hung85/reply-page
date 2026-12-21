@@ -138,7 +138,7 @@ def _clean_answers(item: dict, answers, label: str, skipped: list[str]) -> dict:
             keep = []
             for u in v:
                 if len(u) > LIMITS["link"]:
-                    skipped.append(f"{label}：answers.{k} 有連結超過 {LIMITS['link']} 字，已移除")
+                    skipped.append(f"{label}：answers.{k} 有連結超過 {LIMITS['link']} 字，已移除：{u[:60]}")
                 elif not is_https(u):
                     skipped.append(f"{label}：answers.{k} 有非 https 連結，已移除：{u[:60]}")
                 else:

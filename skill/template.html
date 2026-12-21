@@ -156,10 +156,12 @@ summary { cursor: pointer; min-height: 32px; padding: 4px 0; }
     skAnsObj: function (id) { return id + "：answers 不是物件，已略過 answers"; },
     skAnsKey: function (id, k) { return id + "：不允許的 answers 鍵「" + String(k).slice(0, 40) + "」，已略過"; },
     skAnsBad: function (id, k) { return id + "：answers." + k + " 格式或長度不符，已略過"; },
-    skLink: function (id, k, bad) { return id + "：answers." + k + " 有不合規定的連結，已移除：" + bad; },
+    // 與 rp_replies._clean_answers 的訊息同一格式
+    skLinkLong: function (id, k, u) { return id + "：answers." + k + " 有連結超過 2000 字，已移除：" + u; },
+    skLinkNotHttps: function (id, k, u) { return id + "：answers." + k + " 有非 https 連結，已移除：" + u; },
     skEmptied: function (id) { return id + "：檢查後沒有剩下任何內容，已略過"; },
     linkNotHttps: function (n) { return "第 " + n + " 行不是 https:// 開頭，不會被採用"; },
-    linkTooLong: function (n) { return "第 " + n + " 行超過 2000 字，不會被採用"; },
+    linkTooLong: function (n) { return "第 " + n + " 行連結超過 2000 字，不會被採用"; },
     linkTooMany: function (n) { return "共 " + n + " 行，超過 50 筆上限，這一欄整欄不會被採用"; },
     progress: function (done, total) { return "已回覆 " + done + " / " + total; },
     groupCount: function (done, total) { return done + " / " + total + " 已回覆"; },
@@ -745,9 +747,13 @@ summary { cursor: pointer; min-height: 32px; padding: 4px 0; }
               if (!Array.isArray(v) || v.length > LIM.links || !v.every(function (x) { return typeof x === "string"; })) {
                 skipped.push(STR.skAnsBad(id, k)); return;
               }
-              var keep = v.filter(function (u) { return cpLen(u) <= LIM.link && isHttps(u); });
-              var bad = v.filter(function (u) { return keep.indexOf(u) < 0; });
-              if (bad.length) skipped.push(STR.skLink(id, k, bad.map(function (u) { return Array.from(u).slice(0, 60).join(""); }).join("、")));
+              var keep = [];
+              v.forEach(function (u) {
+                var head = Array.from(u).slice(0, 60).join("");
+                if (cpLen(u) > LIM.link) skipped.push(STR.skLinkLong(id, k, head));
+                else if (!isHttps(u)) skipped.push(STR.skLinkNotHttps(id, k, head));
+                else keep.push(u);
+              });
               answers[k] = keep;
             } else if (typeof v !== "string" || cpLen(v) > LIM.text) skipped.push(STR.skAnsBad(id, k));
             else answers[k] = v;
