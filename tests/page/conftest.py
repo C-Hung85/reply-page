@@ -3,33 +3,11 @@ import sys
 from pathlib import Path
 
 import pytest
-from playwright.sync_api import sync_playwright
 
 ROOT = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(ROOT / "skill" / "scripts"))
 
 from build import build_page  # noqa: E402
-
-
-@pytest.fixture(scope="session")
-def _browser():
-    with sync_playwright() as p:
-        browser = p.chromium.launch(channel="msedge", headless=True)
-        try:
-            yield browser
-        finally:
-            browser.close()
-
-
-@pytest.fixture
-def browser_page(_browser):
-    """每個測試一個全新的 context（localStorage 乾淨）。"""
-    context = _browser.new_context()
-    page = context.new_page()
-    try:
-        yield page
-    finally:
-        context.close()
 
 
 @pytest.fixture

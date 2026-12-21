@@ -23,3 +23,27 @@ def tmp_page(tmp_path):
     shutil.copy(FIXTURES / "items_basic.json", page / "items.json")
     shutil.copy(FIXTURES / "img.png", page / "img.png")
     return page
+
+
+@pytest.fixture(scope="session")
+def _browser():
+    """頁面測試與端對端測試共用的 Edge（headless）。"""
+    from playwright.sync_api import sync_playwright
+
+    with sync_playwright() as p:
+        browser = p.chromium.launch(channel="msedge", headless=True)
+        try:
+            yield browser
+        finally:
+            browser.close()
+
+
+@pytest.fixture
+def browser_page(_browser):
+    """每個測試一個全新的 context（localStorage 乾淨）。"""
+    context = _browser.new_context()
+    page = context.new_page()
+    try:
+        yield page
+    finally:
+        context.close()

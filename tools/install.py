@@ -1,0 +1,60 @@
+"""把 skill/ 複製到 ~/.claude/skills/reply-page（或 --dest 指定處）。只用標準函式庫。
+
+目標已存在時先列出會被覆寫的檔案，需 --force 才覆寫；目標中多出的檔案不刪除，只列出。
+"""
+import argparse
+import shutil
+import sys
+from pathlib import Path
+
+SRC = Path(__file__).resolve().parent.parent / "skill"
+SKIP = {"__pycache__"}
+
+
+def skill_files() -> list[Path]:
+    """skill/ 底下要安裝的檔案（相對路徑），略過 __pycache__ 與 .pyc。"""
+    out = []
+    for p in sorted(SRC.rglob("*")):
+        rel = p.relative_to(SRC)
+        if p.is_file() and not SKIP & set(rel.parts) and p.suffix != ".pyc":
+            out.append(rel)
+    return out
+
+
+def main(argv=None) -> int:
+    sys.stdout.reconfigure(encoding="utf-8")
+    ap = argparse.ArgumentParser(description="安裝 reply-page skill")
+    ap.add_argument("--dest", type=Path, default=Path.home() / ".claude" / "skills" / "reply-page")
+    ap.add_argument("--force", action="store_true", help="目標已存在時覆寫")
+    a = ap.parse_args(argv)
+    dest = a.dest
+    files = skill_files()
+
+    if dest.exists():
+        overwrite = [r for r in files if (dest / r).exists()]
+        ours = {r.as_posix() for r in files}
+        extras = [p.relative_to(dest) for p in sorted(dest.rglob("*"))
+                  if p.is_file() and p.relative_to(dest).as_posix() not in ours
+                  and not SKIP & set(p.relative_to(dest).parts)]
+        if overwrite:
+            print(f"{dest} 已存在，以下檔案會被覆寫：")
+            for r in overwrite:
+                print(f"  {r.as_posix()}")
+        if extras:
+            print("目標中另有這些檔案（不會刪除）：")
+            for r in extras:
+                print(f"  {r.as_posix()}")
+        if overwrite and not a.force:
+            print("未安裝。確認要覆寫請加 --force。")
+            return 1
+
+    for r in files:
+        target = dest / r
+        target.parent.mkdir(parents=True, exist_ok=True)
+        shutil.copy2(SRC / r, target)
+    print(f"已安裝 {len(files)} 個檔案到 {dest}")
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

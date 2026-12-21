@@ -1,0 +1,83 @@
+{
+  "format": "reply-page/1",
+  "page": {
+    "id": "handbook-check",
+    "title": "新人手冊改版：內容確認",
+    "intro": "這次改版有 5 個地方要請大家看。每項選一個答案；不確定就選「查證後再說」，看不懂就選「看不懂」。只寫備註也可以。",
+    "round": 1,
+    "decider": "王小明",
+    "respondents": ["王小明", "李小華", "陳美玲"],
+    "contact": "填完請回對話說「處理結果」，或按上方「下載回覆檔」把檔案傳回給我"
+  },
+  "groups": [
+    { "id": "G1", "title": "文字修改" },
+    { "id": "G2", "title": "章節安排" },
+    { "id": "G3", "title": "需要補的資料" }
+  ],
+  "items": [
+    {
+      "id": "a-hours",
+      "type": "approve",
+      "group": "G1",
+      "where": "第 2 頁「服務時間」",
+      "question": "服務時間改成這樣對嗎？",
+      "before": "服務時間：週一至週五 9:00–17:00。",
+      "after": "服務時間：週一至週五 8:30–17:30，國定假日休息。",
+      "effect": { "approve": "下一版手冊印新的時間", "keep": "維持舊的時間" },
+      "evidence": [
+        { "text": "2026 年排班公告", "url": "https://example.org/notice/2026-schedule", "read": "全文" }
+      ],
+      "recommend": { "choice": "approve", "why": "排班公告已經改成 8:30 開始" },
+      "no_bulk": true,
+      "refs": ["handbook/ch1.md:12"]
+    },
+    {
+      "id": "a-tone",
+      "type": "approve",
+      "group": "G1",
+      "where": "第 3 頁開頭",
+      "question": "開頭這句改得比較口語，可以嗎？",
+      "before": "茲歡迎您加入本團隊。",
+      "after": "歡迎您加入我們。",
+      "effect": { "approve": "換成新句", "keep": "維持原句" },
+      "refs": ["handbook/ch1.md:20"]
+    },
+    {
+      "id": "a-contact",
+      "type": "approve",
+      "group": "G1",
+      "where": "第 5 頁「遇到問題找誰」",
+      "question": "聯絡窗口改成用職稱寫，可以嗎？",
+      "before": "有問題請找王小明。",
+      "after": "有問題請找當班組長。",
+      "effect": { "approve": "改用職稱，人員異動時不必改手冊", "keep": "維持寫人名" },
+      "refs": ["handbook/ch2.md:8"]
+    },
+    {
+      "id": "c-layout",
+      "type": "choose",
+      "group": "G2",
+      "where": "第 3 章「常用表單」",
+      "question": "常用表單這一章要放在哪裡？",
+      "options": [
+        { "id": "inline", "label": "留在第 3 章", "effect": "章節順序不變，手冊較厚" },
+        { "id": "appendix", "label": "移到附錄", "effect": "正文較短，查表單要翻到最後" }
+      ],
+      "recommend": { "choice": "opt:appendix", "why": "新人第一週用不到表單" },
+      "refs": ["handbook/ch3.md"]
+    },
+    {
+      "id": "s-photo",
+      "type": "supply",
+      "group": "G3",
+      "where": "第 1 頁封面",
+      "question": "封面需要一張大廳的照片，請提供照片連結。",
+      "asks": [
+        { "id": "photo", "label": "照片連結（一行一個）", "kind": "links", "required": true },
+        { "id": "credit", "label": "照片出處或授權說明", "kind": "text", "required": true }
+      ],
+      "effect": { "skip": "封面維持只有文字" },
+      "refs": ["handbook/cover.md"]
+    }
+  ]
+}
