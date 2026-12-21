@@ -30,6 +30,11 @@ def reply_file(p, replies, **over):
     return data
 
 
+def set_name(p, name="王老師"):
+    p.fill("#rp-name", name)
+    p.click('#rp-identity [data-action="save-name"]')
+
+
 def upload(p, data):
     raw = data if isinstance(data, bytes) else json.dumps(data, ensure_ascii=False).encode("utf-8")
     p.evaluate("document.getElementById('rp-import-report').textContent = ''")
@@ -53,6 +58,7 @@ def test_reply_persists_across_reload(browser_page, page_html):
 def test_status_shows_unexported_then_exported(browser_page, page_html):
     p = browser_page
     p.goto(page_html)
+    set_name(p)
     card(p, "a-1").locator('button[data-choice="approve"]').click()
     assert "尚未匯出" in p.locator("#rp-status").inner_text()
     with p.expect_download():
@@ -66,10 +72,11 @@ def test_status_shows_unexported_then_exported(browser_page, page_html):
 def test_export_file_matches_schema(browser_page, page_html):
     p = browser_page
     p.goto(page_html)
+    set_name(p)
     card(p, "a-1").locator('button[data-choice="approve"]').click()
     card(p, "c-1").locator('button[data-choice="opt:merge"]').click()
     card(p, "a-2").locator('button[data-choice="keep"]').click()
-    card(p, "a-2").locator('button[data-choice="keep"]').click()  # 取消：不應匯出
+    card(p, "a-2").locator('button[data-choice="keep"]').click()  # 取消：匯出成清除紀錄
     with p.expect_download() as d:
         p.click("#rp-export")
     dl = d.value
@@ -81,7 +88,9 @@ def test_export_file_matches_schema(browser_page, page_html):
     assert data["source"] == "file"
     assert data["respondent_id"] == rid
     assert "by" in data and "exported_at" in data
-    assert set(data["replies"]) == {"a-1", "c-1"}
+    assert set(data["replies"]) == {"a-1", "c-1", "a-2"}
+    tomb = data["replies"]["a-2"]
+    assert tomb["choice"] == "" and tomb["note"] == "" and tomb["answers"] == {} and tomb["at"]
     h = hashes(p)
     for iid, r in data["replies"].items():
         assert r["hash"] == h[iid]
@@ -97,6 +106,7 @@ def test_storage_unavailable_warns_and_copy_works(browser_page, page_html):
     assert "無法暫存" in p.locator("#rp-header").inner_text()
     card(p, "a-1").locator('button[data-choice="approve"]').click()
     assert card(p, "a-1").get_attribute("data-state") == "answered"
+    set_name(p)
     p.click("#rp-show")
     data = json.loads(p.locator("#rp-export-text").input_value())
     assert data["replies"]["a-1"]["choice"] == "approve"
@@ -186,6 +196,7 @@ def test_keys_scoped_by_page_and_round(browser_page, tmp_page, tmp_path, build_u
 def test_visibility_hidden_keeps_exported_status(browser_page, page_html):
     p = browser_page
     p.goto(page_html)
+    set_name(p)
     card(p, "a-1").locator('button[data-choice="approve"]').click()
     with p.expect_download():
         p.click("#rp-export")
@@ -215,6 +226,7 @@ def test_two_tabs_do_not_erase_each_other(browser_page, page_html):
 def test_show_box_refreshes_and_does_not_mark_exported(browser_page, page_html):
     p = browser_page
     p.goto(page_html)
+    set_name(p)
     card(p, "a-1").locator('button[data-choice="approve"]').click()
     p.click("#rp-show")
     assert "尚未匯出" in p.locator("#rp-status").inner_text()
@@ -227,6 +239,7 @@ def test_show_box_refreshes_and_does_not_mark_exported(browser_page, page_html):
 def test_exported_status_survives_reload(browser_page, page_html):
     p = browser_page
     p.goto(page_html)
+    set_name(p)
     card(p, "a-1").locator('button[data-choice="approve"]').click()
     with p.expect_download():
         p.click("#rp-export")
@@ -252,3 +265,74 @@ def test_limits_count_code_points(browser_page, page_html):
     p.goto(page_html)
     upload(p, reply_file(p, {"a-1": {"choice": "approve", "note": "😀" * 6000}}))
     assert p.evaluate("RP.state['a-1'].note.length") == 12000  # 6000 個字元，未超過 10000
+
+
+
+# ---- 最終審查修正 ----
+
+def test_export_blocked_without_name(browser_page, page_html):
+    p = browser_page
+    p.goto(page_html)
+    card(p, "a-1").locator('button[data-choice="approve"]').click()
+    downloads = []
+    p.on("download", lambda d: downloads.append(d))
+    for btn in ("#rp-export", "#rp-copy", "#rp-show"):
+        p.evaluate("document.getElementById('rp-tool-msg').textContent = ''")
+        p.click(btn)
+        assert "姓名" in p.locator("#rp-tool-msg").inner_text()
+    p.wait_for_timeout(300)
+    assert downloads == []
+    assert p.locator("#rp-export-text").is_hidden()
+    assert "尚未匯出" in p.locator("#rp-status").inner_text()
+    set_name(p)
+    with p.expect_download():
+        p.click("#rp-export")
+    assert p.locator("#rp-tool-msg").inner_text() == ""
+
+
+def _export(p, dest):
+    with p.expect_download() as d:
+        p.click("#rp-export")
+    d.value.save_as(dest)
+    return dest
+
+
+def test_cleared_reply_stays_cleared_across_exports(browser_page, tmp_page, page_html, tmp_path):
+    import merge
+    import readback
+    p = browser_page
+    p.goto(page_html)
+    set_name(p, "甲")
+    card(p, "a-1").locator('button[data-choice="approve"]').click()
+    f1 = _export(p, tmp_path / "first.json")
+    p.wait_for_timeout(20)
+    card(p, "a-1").locator('button[data-choice="approve"]').click()  # 清除
+    f2 = _export(p, tmp_path / "second.json")
+    assert json.loads(f2.read_text(encoding="utf-8"))["replies"]["a-1"]["choice"] == ""
+    assert readback.main([str(tmp_page), str(f1), str(f2)]) == 0
+    d = merge.merge_round(tmp_page)
+    assert d["items"]["a-1"]["status"] == "missing"
+    assert d["people"] == []
+
+
+def test_links_field_warns_and_reload_reports_dropped(browser_page, page_html):
+    p = browser_page
+    p.goto(page_html)
+    s1 = card(p, "s-1")
+    ta = s1.locator('[data-ask="img"]')
+    warn = s1.locator("[data-link-warn]")
+    assert warn.is_hidden()
+    ta.fill("https://ok.example/a.png\nhttp://bad.example/x")
+    assert warn.is_visible()
+    assert "不是 https://" in warn.inner_text() and "第 2 行" in warn.inner_text()
+    ta.fill("https://ok.example/a.png\nhttps://ok.example/" + "b" * 2000)
+    assert "2000" in warn.inner_text()
+    ta.fill("\n".join(f"https://ok.example/{i}" for i in range(51)))
+    assert "50" in warn.inner_text()
+    ta.fill("https://ok.example/a.png")
+    assert warn.is_hidden()
+    ta.fill("https://ok.example/a.png\nhttp://bad.example/x")
+    p.reload()
+    report = p.locator("#rp-import-report").inner_text()
+    assert "http://bad.example/x" in report
+    assert p.evaluate("RP.state['s-1'].answers.img") == ["https://ok.example/a.png"]

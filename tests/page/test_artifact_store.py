@@ -428,3 +428,78 @@ def test_import_older_than_local_tombstone_is_kept_local_and_not_pushed(browser_
     p.wait_for_timeout(300)
     assert p.evaluate("window.__fake.sets.length") == n
     assert fake_doc(p, "r1/a-1~u-me")["choice"] == ""
+
+
+
+# ---- 最終審查修正 ----
+
+def test_open_filter_keeps_edited_card_across_cloud_echoes(browser_page, page_html):
+    p = browser_page
+    install(p)
+    p.goto(page_html)
+    cloud_ready(p)
+    p.wait_for_function("window.__fake.snapshots > 0")
+    p.locator('#rp-filters button[data-filter="open"]').click()
+    note = card(p, "a-1").locator('textarea[data-field="note"]')
+    note.click()
+    n = p.evaluate("window.__fake.snapshots")
+    p.keyboard.type("正在打字")
+    p.wait_for_function("window.__fake.snapshots > %d && window.__fake.docs['r1/a-1~u-me'] "
+                        "&& window.__fake.docs['r1/a-1~u-me'].note === '正在打字'" % n)
+    p.wait_for_timeout(200)
+    assert card(p, "a-1").is_visible()
+    assert p.evaluate("document.activeElement.id") == "note-a-1"
+    p.keyboard.type("！")
+    assert note.input_value() == "正在打字！"
+    p.locator('#rp-filters button[data-filter="open"]').click()
+    assert card(p, "a-1").is_hidden()
+
+
+def test_no_storage_warning_in_cloud_mode(browser_page, page_html):
+    p = browser_page
+    p.add_init_script("Storage.prototype.setItem = function () { throw new Error('denied'); };")
+    install(p)
+    p.goto(page_html)
+    cloud_ready(p)
+    warn = p.locator("#rp-warn").inner_text()
+    assert "只存在 Claude 雲端" in warn
+    assert "關掉頁面就會遺失" not in warn
+
+
+def test_online_event_retries_failed_user_edit_only(browser_page, page_html):
+    p = browser_page
+    h = item_hashes(page_html)
+    install(p, failSets=True, manualSnapshots=True)
+    p.goto(page_html)
+    cloud_ready(p)
+    click(p, "a-1", "approve")
+    p.wait_for_function("window.__fake.sets.length === 1")
+    p.wait_for_timeout(100)
+    p.evaluate("window.__fake.emitCache('r1', {'r1/a-2~u-me': %s})"
+               % json.dumps(doc(h, "a-2", choice="keep", at="2025-01-01T00:00:00.000Z")))
+    p.wait_for_function("RP.state['a-2'] && RP.state['a-2'].choice === 'keep'")
+    p.evaluate("window.__fake.cfg.failSets = false; window.dispatchEvent(new Event('online'))")
+    p.wait_for_function("!!window.__fake.docs['r1/a-1~u-me']")
+    assert fake_doc(p, "r1/a-1~u-me")["choice"] == "approve"
+    p.wait_for_function(
+        "!document.querySelector('article[data-id=\"a-1\"]').innerText.includes('未同步')")
+    p.wait_for_timeout(200)
+    assert fake_doc(p, "r1/a-2~u-me") is None  # 快取採用的資料不是使用者修改，不推上去
+
+
+def test_backup_export_uses_cloud_respondent_id(browser_page, page_html):
+    p = browser_page
+    install(p)
+    p.goto(page_html)
+    cloud_ready(p)
+    p.fill("#rp-name", "王老師")
+    p.click('#rp-identity [data-action="save-name"]')
+    click(p, "a-1", "approve")
+    p.wait_for_function("!!window.__fake.docs['r1/a-1~u-me']")
+    rid = fake_doc(p, "r1/a-1~u-me")["respondent_id"]
+    p.click("#rp-show")
+    data = json.loads(p.locator("#rp-export-text").input_value())
+    assert data["respondent_id"] == rid
+    with p.expect_download() as d:
+        p.click("#rp-export")
+    assert d.value.suggested_filename == f"demo-check-r1-{rid[:8]}.json"

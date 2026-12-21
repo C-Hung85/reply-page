@@ -123,6 +123,7 @@ summary { cursor: pointer; min-height: 32px; padding: 4px 0; }
     storageUnexported: "存在：只存在這台電腦，尚未匯出",
     storageExported: function (t) { return "存在：只存在這台電腦，已匯出（" + t + "）"; },
     noStorage: "這台電腦無法暫存，關掉頁面就會遺失，請隨時匯出或複製",
+    noStorageCloud: "這台電腦無法備份；回覆只存在 Claude 雲端",
     storageCloud: "存在：Claude 雲端",
     unsynced: "未同步",
     othersReplied: function (n) { return "另有 " + n + " 人已回覆"; },
@@ -132,11 +133,13 @@ summary { cursor: pointer; min-height: 32px; padding: 4px 0; }
     exportBtn: "下載回覆檔", copyBtn: "複製全文", showBtn: "顯示全文", hideBtn: "收起全文",
     importLabel: "匯入先前的回覆檔",
     copied: "已複製", copyFailed: "無法自動複製，請從「顯示全文」手動複製",
+    needName: "請先在上方輸入姓名，再下載、複製或顯示全文（多人回覆時才分得出是誰）",
     importDone: function (n) { return "已載入 " + n + " 項"; },
     importSkipped: function (n) { return "略過 " + n + " 項："; },
     importFail: function (s) { return "無法匯入：" + s; },
     importKeptLocal: function (id) { return id + "：這台電腦上的回覆比較新，已保留現有的"; },
     importStale: function (id) { return id + "：題目已更新，已載入但需重新回覆"; },
+    loadSkipped: function (n) { return "這台電腦上暫存的回覆有 " + n + " 處不合規定，已略過："; },
     errTooBig: "檔案超過 2 MB 上限",
     errNotJson: "不是有效的 JSON",
     errNotObject: "最外層必須是物件",
@@ -153,7 +156,11 @@ summary { cursor: pointer; min-height: 32px; padding: 4px 0; }
     skAnsObj: function (id) { return id + "：answers 不是物件，已略過 answers"; },
     skAnsKey: function (id, k) { return id + "：不允許的 answers 鍵「" + String(k).slice(0, 40) + "」，已略過"; },
     skAnsBad: function (id, k) { return id + "：answers." + k + " 格式或長度不符，已略過"; },
-    skLink: function (id, k) { return id + "：answers." + k + " 有不合規定的連結，已移除"; },
+    skLink: function (id, k, bad) { return id + "：answers." + k + " 有不合規定的連結，已移除：" + bad; },
+    skEmptied: function (id) { return id + "：檢查後沒有剩下任何內容，已略過"; },
+    linkNotHttps: function (n) { return "第 " + n + " 行不是 https:// 開頭，不會被採用"; },
+    linkTooLong: function (n) { return "第 " + n + " 行超過 2000 字，不會被採用"; },
+    linkTooMany: function (n) { return "共 " + n + " 行，超過 50 筆上限，這一欄整欄不會被採用"; },
     progress: function (done, total) { return "已回覆 " + done + " / " + total; },
     groupCount: function (done, total) { return done + " / " + total + " 已回覆"; },
     bulkBtn: function (n) { return "其餘 " + n + " 項全部核准"; },
@@ -258,6 +265,7 @@ summary { cursor: pointer; min-height: 32px; padding: 4px 0; }
   var othersCount = {};   // 項目 id -> 其他人已回覆的人數（雲端模式才有）
   var remote = null;      // 雲端儲存，連上後才有
   var acked = {};         // 項目 id -> 雲端已確認的 at
+  var edited = {};        // 項目 id -> 使用者最後一次在頁面上修改的 at（重新連線時只重送這些）
   function isUnsynced(id) {
     var r = RP.state[id];
     return !!remote && !!r && acked[id] !== (r.at || "");
@@ -299,6 +307,7 @@ summary { cursor: pointer; min-height: 32px; padding: 4px 0; }
     next.hash = itemById[id].hash;
     next.at = new Date().toISOString();
     RP.state[id] = next;
+    edited[id] = next.at;
     updateCard(id);
     updateSummary();
     persist(id, true);
@@ -323,6 +332,9 @@ summary { cursor: pointer; min-height: 32px; padding: 4px 0; }
     var out = [];
     if (it.type === "choose") {
       (it.options || []).forEach(function (o) { if (o.effect) out.push(o.label + "：" + o.effect); });
+    }
+    if (typeof it.effect === "string") {
+      if (it.effect) out.push(it.effect);
     } else if (it.effect && typeof it.effect === "object") {
       Object.keys(it.effect).forEach(function (k) {
         out.push((STR.choices[k] || k) + "：" + it.effect[k]);
@@ -416,7 +428,9 @@ summary { cursor: pointer; min-height: 32px; padding: 4px 0; }
         var lab = el("label", { for: id, text: a.label });
         if (a.required) lab.appendChild(el("span", { class: "req", text: " *" + STR.required }));
         var ta = el("textarea", { id: id, "data-ask": a.id, rows: a.kind === "links" ? "3" : "2", maxlength: "10000" });
+        var warn = a.kind === "links" ? el("div", { class: "warn rp-link-warn", "data-link-warn": a.id, role: "status", hidden: "" }) : null;
         ta.addEventListener("input", function () {
+          if (warn) showLinkWarn(warn, ta.value);
           var r = replyOf(it.id);
           var answers = Object.assign({}, r ? r.answers : {});
           answers[a.id] = a.kind === "links"
@@ -427,6 +441,7 @@ summary { cursor: pointer; min-height: 32px; padding: 4px 0; }
         });
         box.appendChild(lab);
         box.appendChild(ta);
+        if (warn) box.appendChild(warn);
         card.appendChild(box);
       });
     }
@@ -448,6 +463,26 @@ summary { cursor: pointer; min-height: 32px; padding: 4px 0; }
     });
     card.insertBefore(tg, card.children[1]);
     return card;
+  }
+
+  // 連結欄：哪些行不會被採用（規則同 checkReplyFile 與 rp_replies：只收 https://、單筆 2000 字、最多 50 筆）
+  function linkProblems(text) {
+    var out = [], n = 0;
+    text.split("\n").forEach(function (raw, i) {
+      var s = raw.trim();
+      if (!s) return;
+      n++;
+      if (cpLen(s) > LIM.link) out.push(STR.linkTooLong(i + 1));
+      else if (!isHttps(s)) out.push(STR.linkNotHttps(i + 1));
+    });
+    if (n > LIM.links) out.unshift(STR.linkTooMany(n));
+    return out;
+  }
+  function showLinkWarn(box, text) {
+    var probs = linkProblems(text);
+    box.textContent = "";
+    probs.forEach(function (t) { box.appendChild(el("div", { text: t })); });
+    box.hidden = !probs.length;
   }
 
   function updateCard(id) {
@@ -475,6 +510,8 @@ summary { cursor: pointer; min-height: 32px; padding: 4px 0; }
       var v = r && r.answers ? r.answers[ta.getAttribute("data-ask")] : "";
       if (document.activeElement === ta) return;
       ta.value = Array.isArray(v) ? v.join("\n") : (v || "");
+      var w = ta.parentNode.querySelector(".rp-link-warn");
+      if (w) showLinkWarn(w, ta.value);
     });
   }
 
@@ -539,14 +576,18 @@ summary { cursor: pointer; min-height: 32px; padding: 4px 0; }
       if (c.bulkBtn) updateBulk(c);
     });
   }
-  // 篩選只在按篩選鈕與整頁重繪時套用；填寫中的卡片不會因為狀態改變而消失
+  // 篩選只在按篩選鈕與第一次載入時套用；填寫中的卡片不會因為狀態改變（包括雲端同步、匯入）而消失
   function applyFilter() {
     items.forEach(function (it) { cards[it.id].hidden = !passesFilter(it.id); });
     Object.keys(groupCounters).forEach(function (g) { if (groupCounters[g].bulkBtn) updateBulk(groupCounters[g]); });
   }
-  RP.refresh = function () {
+  // 重畫卡片與進度，不改變哪些卡片被篩選藏起來
+  function redraw() {
     items.forEach(function (it) { updateCard(it.id); });
     updateSummary();
+  }
+  RP.refresh = function () {
+    redraw();
     applyFilter();
   };
 
@@ -650,6 +691,7 @@ summary { cursor: pointer; min-height: 32px; padding: 4px 0; }
       RP.identity.by = v;
       saveIdentity();
       renderIdentity();
+      toolMsg("");
       if (remote) remote.reclassify();
       updateStatus();
     }
@@ -689,6 +731,7 @@ summary { cursor: pointer; min-height: 32px; padding: 4px 0; }
       var note = e.note === undefined ? "" : e.note;
       if (typeof note !== "string" || cpLen(note) > LIM.text) { skipped.push(STR.skNote(id)); return; }
       if (typeof e.hash !== "string" || !/^[0-9a-f]{16}$/.test(e.hash)) { skipped.push(STR.skHash(id)); return; }
+      var n0 = skipped.length;
       var answers = Object.create(null);
       if (e.answers !== undefined && e.answers !== null) {
         if (typeof e.answers !== "object" || Array.isArray(e.answers)) skipped.push(STR.skAnsObj(id));
@@ -703,7 +746,8 @@ summary { cursor: pointer; min-height: 32px; padding: 4px 0; }
                 skipped.push(STR.skAnsBad(id, k)); return;
               }
               var keep = v.filter(function (u) { return cpLen(u) <= LIM.link && isHttps(u); });
-              if (keep.length !== v.length) skipped.push(STR.skLink(id, k));
+              var bad = v.filter(function (u) { return keep.indexOf(u) < 0; });
+              if (bad.length) skipped.push(STR.skLink(id, k, bad.map(function (u) { return Array.from(u).slice(0, 60).join(""); }).join("、")));
               answers[k] = keep;
             } else if (typeof v !== "string" || cpLen(v) > LIM.text) skipped.push(STR.skAnsBad(id, k));
             else answers[k] = v;
@@ -712,18 +756,21 @@ summary { cursor: pointer; min-height: 32px; padding: 4px 0; }
       }
       var plain = {};
       Object.keys(answers).forEach(function (k) { plain[k] = answers[k]; });
-      out[id] = {
+      var entry = {
         choice: choice, note: note, answers: plain, hash: e.hash,
         at: typeof e.at === "string" && cpLen(e.at) <= 64 ? e.at : "",
         bulk: e.bulk === true
       };
-      if (e.hash !== it.hash) stale.push(id);
+      // 原本就是空白的回覆是清除紀錄，保留；內容在檢查時全被移除的不能當成清除紀錄
+      if (!hasContent(entry) && skipped.length > n0) { skipped.push(STR.skEmptied(id)); return; }
+      out[id] = entry;
+      if (e.hash !== it.hash && hasContent(entry)) stale.push(id);
     });
     return { replies: out, skipped: skipped, stale: stale };
   }
 
   // ===== 10. 儲存 =====
-  // Store 介面：{ kind: "artifact"|"server"|"local", loadAll(): Promise<{id: Reply}>,
+  // Store 介面：{ kind: "artifact"|"server"|"local", loadAll(): Promise<{ replies: {id: Reply}, skipped: [說明] }>,
   //   put(id, reply): Promise<void>, subscribe(cb): void,
   // 清除回覆不刪除：put 一筆空白回覆（含 at），讓較舊的回覆不會在同步時復活。
   //   probe?(): boolean }
@@ -759,7 +806,7 @@ summary { cursor: pointer; min-height: 32px; padding: 4px 0; }
         Object.keys(raw).forEach(function (k) { rep[k] = raw[k]; });
         var res = checkReplyFile({ format: "reply-page/1", page: data.page.id, round: data.page.round, replies: rep });
         if (res.replies) Object.keys(res.replies).forEach(function (id) { plain[id] = res.replies[id]; });
-        return Promise.resolve(plain);
+        return Promise.resolve({ replies: plain, skipped: res.skipped || [] });
       },
       // 已存的回覆 at 比這次寫入的晚時不覆蓋（背景分頁的舊資料不能蓋掉別的分頁剛存的新回覆）
       put: function (id, r) {
@@ -876,7 +923,8 @@ summary { cursor: pointer; min-height: 32px; padding: 4px 0; }
       kind: "artifact",
       loadAll: function () {
         return new Promise(function (res) {
-          if (last) res(classify().own); else firstWaiters.push(res);
+          var done = function (own) { res({ replies: own, skipped: [] }); };
+          if (last) done(classify().own); else firstWaiters.push(done);
         });
       },
       ready: function () { return !!ident().code; },
@@ -891,6 +939,7 @@ summary { cursor: pointer; min-height: 32px; padding: 4px 0; }
       },
       subscribe: function (cb) { listener = cb; deliver(); },
       reclassify: function () { deliver(); },
+      who: function () { return ident(); },
       busy: function (id) { var e = queues[id]; return !!e && (e.busy || !!e.op); }
     };
   }
@@ -928,7 +977,7 @@ summary { cursor: pointer; min-height: 32px; padding: 4px 0; }
       : !dirty && exportedAt ? STR.storageExported(new Date(exportedAt).toLocaleString()) : STR.storageUnexported;
     var w = document.getElementById("rp-warn");
     w.hidden = !storageBroken;
-    w.textContent = storageBroken ? STR.noStorage : "";
+    w.textContent = !storageBroken ? "" : cloudActive() ? STR.noStorageCloud : STR.noStorage;
   }
   function storeFailed() { storageBroken = true; updateStatus(); }
   function refreshShown() {
@@ -966,17 +1015,20 @@ summary { cursor: pointer; min-height: 32px; padding: 4px 0; }
   }
 
   // ===== 11. 匯出與匯入 =====
+  // 匯出的填寫者代號：連上雲端時用雲端文件的代號，備份檔與雲端資料才對得起來
+  function exportRid() { return remote && remote.ready() ? remote.who().rid : RP.identity.respondent_id; }
   function buildExport() {
     var replies = {};
     items.forEach(function (it) {
       var r = RP.state[it.id];
-      if (hasContent(r)) {
+      // 清除過的項目也匯出（空白的清除紀錄），讓同一人較舊的匯出檔不會在合併時把它帶回來
+      if (r) {
         replies[it.id] = { choice: r.choice, note: r.note, answers: r.answers, hash: r.hash, at: r.at || "", bulk: !!r.bulk };
       }
     });
     return {
       format: "reply-page/1", page: data.page.id, round: data.page.round,
-      by: RP.identity.by, respondent_id: RP.identity.respondent_id, source: "file",
+      by: RP.identity.by, respondent_id: exportRid(), source: "file",
       exported_at: new Date().toISOString(), replies: replies
     };
   }
@@ -1020,12 +1072,20 @@ summary { cursor: pointer; min-height: 32px; padding: 4px 0; }
     });
     applied.forEach(function (id) { persist(id); });
     ids = applied;
-    RP.refresh();
+    redraw();
     if (remote) remote.reclassify();  // 匯入的內容由下一次對帳決定要不要上傳
     var lines = res.skipped.slice();
     kept.forEach(function (id) { lines.push(STR.importKeptLocal(id)); });
     res.stale.forEach(function (id) { lines.push(STR.importStale(id)); });
     renderReport(STR.importDone(ids.length) + (res.skipped.length ? "；" + STR.importSkipped(res.skipped.length).replace(/：$/, "") : ""), lines);
+  }
+  // 沒有姓名時不匯出：多人回覆會分不出是誰。在頁面上提示，不用 confirm()
+  function needName() {
+    if (RP.identity.by) return false;
+    toolMsg(STR.needName);
+    document.getElementById("rp-identity").hidden = false;
+    document.getElementById("rp-name").focus();
+    return true;
   }
   function initTools() {
     var $ = function (id) { return document.getElementById(id); };
@@ -1035,7 +1095,9 @@ summary { cursor: pointer; min-height: 32px; padding: 4px 0; }
     $("rp-import-label").textContent = STR.importLabel;
     $("rp-import-label").setAttribute("for", "rp-import");
     $("rp-export").addEventListener("click", function () {
-      var rid = RP.identity.respondent_id || "";
+      if (needName()) return;
+      toolMsg("");
+      var rid = exportRid() || "";
       var blob = new Blob([exportText()], { type: "application/json" });
       var url = URL.createObjectURL(blob);
       var a = el("a", { href: url, download: data.page.id + "-r" + data.page.round + "-" + rid.slice(0, 8) + ".json" });
@@ -1046,6 +1108,7 @@ summary { cursor: pointer; min-height: 32px; padding: 4px 0; }
       markExported();
     });
     $("rp-copy").addEventListener("click", function () {
+      if (needName()) return;
       var t = exportText();
       function fallback() {
         var ta = $("rp-export-text");
@@ -1061,6 +1124,7 @@ summary { cursor: pointer; min-height: 32px; padding: 4px 0; }
     });
     $("rp-show").addEventListener("click", function () {
       var ta = $("rp-export-text");
+      if (ta.hidden && needName()) return;
       ta.hidden = !ta.hidden;
       if (!ta.hidden) ta.value = exportText();
       $("rp-show").textContent = ta.hidden ? STR.showBtn : STR.hideBtn;
@@ -1083,8 +1147,10 @@ summary { cursor: pointer; min-height: 32px; padding: 4px 0; }
   if (store.probe && !store.probe()) storageBroken = true;
   updateStatus();
   exportedAt = loadMeta();
-  var localReady = store.loadAll().then(function (all) {
+  var localReady = store.loadAll().then(function (res) {
+    var all = res.replies;
     Object.keys(all).forEach(function (id) { if (!RP.state[id]) RP.state[id] = all[id]; });
+    if (res.skipped.length) renderReport(STR.loadSkipped(res.skipped.length), res.skipped);
     // 有內容但沒匯出過，或匯出後又改過，都算尚未匯出
     dirty = items.some(function (it) {
       var r = RP.state[it.id];
@@ -1124,7 +1190,7 @@ summary { cursor: pointer; min-height: 32px; padding: 4px 0; }
       });
     }
     refreshShown();
-    RP.refresh();
+    redraw();
   }
   function startCloud() {
     var slow = setTimeout(function () { if (!remote) cloudNote(STR.cloudSlow); }, CLOUD_WAIT);
@@ -1138,6 +1204,14 @@ summary { cursor: pointer; min-height: 32px; padding: 4px 0; }
     }).catch(function () { clearTimeout(slow); cloudNote(STR.cloudFail); });
   }
   if (window.claude && typeof window.claude.use === "function") startCloud();
+  // 只重送使用者在頁面上修改、雲端還沒確認的回覆（快取採用或匯入的資料不在此列）
+  window.addEventListener("online", function () {
+    if (!remote) return;
+    items.forEach(function (it) {
+      var r = RP.state[it.id];
+      if (r && edited[it.id] === (r.at || "") && !remote.busy(it.id)) pushCloud(it.id);
+    });
+  });
   document.addEventListener("visibilitychange", function () {
     if (document.visibilityState === "hidden") persistAll();
   });

@@ -276,3 +276,15 @@ def test_image_sources_https_vs_other(browser_page, tmp_page, edit_items, build_
         assert card.locator("img").count() == 0
         assert bad in card.text_content()
         assert p.evaluate("window.pwned") is None
+
+
+
+def test_string_effect_is_shown(browser_page, tmp_page, edit_items, build_url):
+    def fn(d):
+        d["items"][0]["effect"] = "按了核准會重寫整段"
+    edit_items(fn)
+    p = browser_page
+    p.goto(build_url(tmp_page))
+    effects = p.locator('article.card[data-id="a-1"] .rp-effects')
+    assert effects.count() == 1
+    assert "按了核准會重寫整段" in effects.text_content()
