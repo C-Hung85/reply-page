@@ -4,19 +4,538 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>回覆頁</title>
+<style>
+:root {
+  color-scheme: light dark;
+  --bg: #f6f7f9; --card: #fff; --fg: #1d2329; --muted: #5d6874; --line: #d5dae0;
+  --accent: #1a5fb4; --accent-fg: #fff; --del-bg: #fbd5d5; --del-fg: #8a1c1c;
+  --ins-bg: #cdeccd; --ins-fg: #14561f; --warn-bg: #fff3cd; --warn-fg: #6b4e00;
+}
+@media (prefers-color-scheme: dark) {
+  :root {
+    --bg: #14171a; --card: #1e2227; --fg: #e6e9ec; --muted: #9aa5b1; --line: #38404a;
+    --accent: #6ea8fe; --accent-fg: #0b1220; --del-bg: #5a2323; --del-fg: #ffd0d0;
+    --ins-bg: #1f4d2a; --ins-fg: #cdf3d3; --warn-bg: #4a3b10; --warn-fg: #ffe6a0;
+  }
+}
+* { box-sizing: border-box; }
+body {
+  margin: 0; background: var(--bg); color: var(--fg); line-height: 1.6;
+  font-family: "Noto Sans TC", "PingFang TC", "Microsoft JhengHei", system-ui, sans-serif;
+}
+.wrap { max-width: 760px; margin: 0 auto; padding: 12px 14px 48px; }
+header { padding: 8px 0 4px; }
+h1 { font-size: 1.35rem; margin: 0 0 4px; }
+.round { font-size: .85rem; background: var(--accent); color: var(--accent-fg); border-radius: 999px; padding: 1px 10px; margin-left: 6px; vertical-align: middle; }
+.intro, .contact, .meta { color: var(--muted); margin: 4px 0; white-space: pre-wrap; }
+.bar { display: flex; flex-wrap: wrap; gap: 8px 14px; align-items: center; margin: 8px 0; }
+#rp-identity { background: var(--warn-bg); color: var(--warn-fg); padding: 8px 10px; border-radius: 8px; margin: 8px 0; display: flex; flex-wrap: wrap; gap: 8px; align-items: center; }
+#rp-identity[hidden] { display: none; }
+#rp-who { color: var(--muted); }
+#rp-filters { display: flex; flex-wrap: wrap; gap: 6px; margin: 8px 0; }
+button, input, textarea { font: inherit; color: inherit; }
+button {
+  min-height: 44px; padding: 6px 14px; border: 1px solid var(--line); border-radius: 8px;
+  background: var(--card); cursor: pointer;
+}
+button[aria-pressed="true"] { background: var(--accent); color: var(--accent-fg); border-color: var(--accent); }
+button:focus-visible, input:focus-visible, textarea:focus-visible { outline: 3px solid var(--accent); outline-offset: 1px; }
+input[type=text] { min-height: 44px; padding: 6px 10px; border: 1px solid var(--line); border-radius: 8px; background: var(--card); }
+textarea { width: 100%; min-height: 64px; padding: 8px 10px; border: 1px solid var(--line); border-radius: 8px; background: var(--card); resize: vertical; }
+.group-head { display: flex; justify-content: space-between; align-items: baseline; margin-top: 22px; border-bottom: 2px solid var(--line); }
+h2.group-title { font-size: 1.1rem; margin: 0; }
+.group-count { color: var(--muted); font-size: .9rem; }
+.card { background: var(--card); border: 1px solid var(--line); border-radius: 12px; padding: 12px 14px; margin: 12px 0; }
+.card[data-state="answered"] { border-left: 5px solid var(--accent); }
+.card[data-state="stale"] { border-left: 5px solid #d9822b; }
+.card[hidden] { display: none; }
+.card-head { display: flex; justify-content: space-between; gap: 8px; color: var(--muted); font-size: .9rem; }
+.card[data-state="answered"] .rp-state { color: var(--accent); font-weight: 600; }
+.q { font-weight: 600; margin: 6px 0; white-space: pre-wrap; overflow-wrap: anywhere; }
+.rp-diff { margin: 6px 0; padding: 6px 10px; border: 1px solid var(--line); border-radius: 8px; white-space: pre-wrap; overflow-wrap: anywhere; }
+.rp-diff .lab { display: inline-block; min-width: 3em; color: var(--muted); font-size: .85rem; }
+del { background: var(--del-bg); color: var(--del-fg); text-decoration: line-through; }
+ins { background: var(--ins-bg); color: var(--ins-fg); text-decoration: none; font-weight: 600; }
+.rec { color: var(--accent); margin: 6px 0; }
+.stale-note, .handled { background: var(--warn-bg); color: var(--warn-fg); padding: 6px 10px; border-radius: 8px; margin: 6px 0; }
+details { margin: 6px 0; }
+summary { cursor: pointer; min-height: 32px; padding: 4px 0; }
+.rp-evidence li, .rp-effects li { overflow-wrap: anywhere; }
+.rp-images figure { margin: 8px 0; }
+.rp-images img { max-width: 100%; height: auto; border-radius: 6px; }
+.rp-images figcaption { color: var(--muted); font-size: .9rem; }
+.choices { display: flex; flex-wrap: wrap; gap: 8px; margin: 8px 0; }
+.ask { margin: 8px 0; }
+.ask label { display: block; font-weight: 600; margin-bottom: 2px; }
+.req { color: #c0392b; }
+.field-label { display: block; color: var(--muted); font-size: .9rem; margin-top: 8px; }
+.toggle { min-height: 32px; padding: 0 10px; font-size: .85rem; }
+.card[data-state="answered"]:not([data-expanded]) .rp-detail { display: none; }
+.card:not([data-state="answered"]) .toggle { display: none; }
+</style>
 </head>
 <body>
-<h1 id="rp-title"></h1>
-<p id="rp-count"></p>
+<div class="wrap">
+<header id="rp-header">
+  <h1><span id="rp-title"></span><span id="rp-round" class="round"></span></h1>
+  <p id="rp-intro" class="intro"></p>
+  <p id="rp-contact" class="contact"></p>
+  <div class="bar"><span id="rp-status"></span><span id="rp-progress"></span><span id="rp-who"></span></div>
+  <div id="rp-identity" hidden>
+    <label for="rp-name"></label>
+    <input id="rp-name" type="text" data-field="name" maxlength="100" autocomplete="off">
+    <button type="button" data-action="save-name"></button>
+  </div>
+  <div id="rp-filters"></div>
+</header>
+<main id="rp-main"></main>
+</div>
 <script id="rp-data" type="application/json">/*__RP_DATA__*/</script>
 <script>
 (function () {
   "use strict";
-  var STR = { count: function (n) { return "共 " + n + " 項"; } };
+
+  // ===== 1. 介面文字（所有給填寫者看的字都在這裡）=====
+  var STR = {
+    round: function (n) { return "第 " + n + " 輪"; },
+    decider: function (s) { return "決定者：" + s; },
+    storage: "存在：本頁（尚未連接儲存）",
+    progress: function (done, total) { return "已回覆 " + done + " / " + total; },
+    groupCount: function (done, total) { return done + " / " + total + " 已回覆"; },
+    otherGroup: "其他",
+    filters: { all: "全部", open: "未回覆", discuss: "討論中", unclear: "看不懂" },
+    kind: { approve: "核准", choose: "選方向", supply: "補資料" },
+    state: { open: "未回覆", answered: "已回覆", comment: "已留言", stale: "題目已更新，請重新回覆" },
+    namePrompt: "請輸入您的姓名（讓多人回覆可以分辨）",
+    nameSave: "確定",
+    whoIs: function (s) { return "填寫者：" + s; },
+    nameEdit: "修改姓名",
+    before: "原句", after: "改後",
+    recommend: "★ 建議：",
+    effects: "選了會怎樣", evidence: "出處",
+    handled: "上一輪的處理結果",
+    read: function (s) { return "（讀過：" + s + "）"; },
+    expand: "展開", collapse: "收合",
+    note: "備註或建議",
+    required: "必填",
+    choices: {
+      approve: "核准", keep: "維持原文", none: "都不要", skip: "不需要",
+      verify: "查證後再說", unclear: "看不懂", discuss: "討論"
+    }
+  };
+  var COMMON = ["verify", "unclear", "discuss"];
+  var IDENTITY_KEY = "reply-page:identity";
+
+  // ===== 2. 資料載入 =====
   var data = JSON.parse(document.getElementById("rp-data").textContent);
-  document.title = data.page.title;
-  document.getElementById("rp-title").textContent = data.page.title;
-  document.getElementById("rp-count").textContent = STR.count(data.items.length);
+  var items = data.items;
+  var itemById = {};
+  items.forEach(function (it) { itemById[it.id] = it; });
+
+  // ===== 3. 小工具（只用 textContent / createTextNode，不組 HTML 字串）=====
+  function el(tag, attrs, kids) {
+    var e = document.createElement(tag);
+    if (attrs) Object.keys(attrs).forEach(function (k) {
+      if (k === "text") e.textContent = attrs[k];
+      else if (k === "class") e.className = attrs[k];
+      else e.setAttribute(k, attrs[k]);
+    });
+    (kids || []).forEach(function (c) {
+      e.appendChild(typeof c === "string" ? document.createTextNode(c) : c);
+    });
+    return e;
+  }
+  function isHttps(s) { return typeof s === "string" && /^https:\/\//i.test(s); }
+  function link(url, text) {
+    if (!isHttps(url)) return el("span", { text: text || url });
+    return el("a", { href: url, target: "_blank", rel: "noopener noreferrer", text: text || url });
+  }
+
+  // ===== 4. 字元級對照 =====
+  var DIFF_LIMIT = 4000;
+  function diffChars(a, b) {
+    var A = Array.from(a), B = Array.from(b);
+    if (A.length > DIFF_LIMIT || B.length > DIFF_LIMIT) return null;
+    var p = 0;
+    while (p < A.length && p < B.length && A[p] === B[p]) p++;
+    var s = 0;
+    while (s < A.length - p && s < B.length - p && A[A.length - 1 - s] === B[B.length - 1 - s]) s++;
+    var a2 = A.slice(p, A.length - s), b2 = B.slice(p, B.length - s);
+    var n = a2.length, m = b2.length, w = m + 1;
+    var L = new Uint16Array((n + 1) * w);
+    for (var i = n - 1; i >= 0; i--) {
+      for (var j = m - 1; j >= 0; j--) {
+        L[i * w + j] = a2[i] === b2[j] ? L[(i + 1) * w + j + 1] + 1
+          : Math.max(L[(i + 1) * w + j], L[i * w + j + 1]);
+      }
+    }
+    var ops = [];
+    function push(t, ch) {
+      var last = ops[ops.length - 1];
+      if (last && last.t === t) last.s += ch; else ops.push({ t: t, s: ch });
+    }
+    push("eq", A.slice(0, p).join(""));
+    var x = 0, y = 0;
+    while (x < n || y < m) {
+      if (x < n && y < m && a2[x] === b2[y]) { push("eq", a2[x]); x++; y++; }
+      else if (x < n && (y >= m || L[(x + 1) * w + y] >= L[x * w + y + 1])) { push("del", a2[x]); x++; }
+      else { push("ins", b2[y]); y++; }
+    }
+    push("eq", A.slice(A.length - s).join(""));
+    return ops.filter(function (o) { return o.s !== ""; });
+  }
+  function diffBlock(label, cls, text, ops, keep) {
+    var box = el("div", { class: "rp-diff " + cls }, [el("span", { class: "lab", text: label })]);
+    if (!ops) { box.appendChild(document.createTextNode(text)); return box; }
+    ops.forEach(function (o) {
+      if (o.t === "eq") box.appendChild(document.createTextNode(o.s));
+      else if (o.t === keep) box.appendChild(el(keep, { text: o.s }));
+    });
+    return box;
+  }
+
+  // ===== 5. 狀態 =====
+  var RP = window.RP = { state: {}, identity: { by: "", respondent_id: "" }, items: items };
+  var cards = {};
+  var filter = "all";
+
+  function replyOf(id) { return RP.state[id]; }
+  function isStale(id) {
+    var r = replyOf(id);
+    return !!r && r.hash !== itemById[id].hash;
+  }
+  function hasContent(r) {
+    if (!r) return false;
+    if (r.choice) return true;
+    if (r.note && r.note.trim()) return true;
+    return Object.keys(r.answers || {}).some(function (k) {
+      var v = r.answers[k];
+      return Array.isArray(v) ? v.length > 0 : !!(v && String(v).trim());
+    });
+  }
+  function stateOf(id) {
+    var r = replyOf(id);
+    if (!r) return "open";
+    if (isStale(id)) return "stale";
+    return hasContent(r) ? "answered" : "open";
+  }
+  // 唯一寫入點：之後的儲存層接在這裡
+  RP.setReply = function (id, patch) {
+    var cur = RP.state[id] || { choice: "", note: "", answers: {}, hash: "", at: "", bulk: false };
+    var next = {
+      choice: cur.choice, note: cur.note, answers: cur.answers, bulk: false
+    };
+    Object.keys(patch).forEach(function (k) { next[k] = patch[k]; });
+    next.hash = itemById[id].hash;
+    next.at = new Date().toISOString();
+    RP.state[id] = next;
+    updateCard(id);
+    updateSummary();
+  };
+
+  // ===== 6. 畫面 =====
+  function choiceLabel(it, val) {
+    if (val.indexOf("opt:") === 0) {
+      var oid = val.slice(4);
+      var o = (it.options || []).filter(function (x) { return x.id === oid; })[0];
+      return o ? o.label : oid;
+    }
+    return STR.choices[val] || val;
+  }
+  function choiceList(it) {
+    var own = it.type === "approve" ? ["approve", "keep"]
+      : it.type === "choose" ? (it.options || []).map(function (o) { return "opt:" + o.id }).concat(["none"])
+      : ["skip"];
+    return own.concat(COMMON);
+  }
+  function effectLines(it) {
+    var out = [];
+    if (it.type === "choose") {
+      (it.options || []).forEach(function (o) { if (o.effect) out.push(o.label + "：" + o.effect); });
+    } else if (it.effect && typeof it.effect === "object") {
+      Object.keys(it.effect).forEach(function (k) {
+        out.push((STR.choices[k] || k) + "：" + it.effect[k]);
+      });
+    }
+    return out;
+  }
+  function imageNode(img) {
+    var fig = el("figure");
+    var src = img.src || "";
+    if (/^data:image\//i.test(src) || isHttps(src)) {
+      var im = el("img", { alt: img.caption || "", loading: "lazy" });
+      if (isHttps(src)) im.setAttribute("referrerpolicy", "no-referrer");
+      im.src = src;
+      fig.appendChild(im);
+    } else {
+      fig.appendChild(el("div", { text: src }));
+    }
+    if (img.caption) fig.appendChild(el("figcaption", { text: img.caption }));
+    return fig;
+  }
+
+  function buildCard(it) {
+    var card = el("article", { class: "card", "data-id": it.id, "data-state": "open" });
+    var kindText = STR.kind[it.type] + " · " + it.where;
+    card.appendChild(el("div", { class: "card-head" }, [
+      el("span", { text: kindText }),
+      el("span", { class: "rp-state", text: STR.state.open })
+    ]));
+    card.appendChild(el("div", { class: "q", text: it.question }));
+    card.appendChild(el("div", { class: "rp-stale-note stale-note", hidden: "" }, [STR.state.stale]));
+
+    var detail = el("div", { class: "rp-detail" });
+    if (it.handled) {
+      detail.appendChild(el("div", { class: "handled" }, [
+        el("strong", { text: STR.handled + "：" }), it.handled
+      ]));
+    }
+    if (it.type === "approve") {
+      var ops = diffChars(it.before, it.after);
+      detail.appendChild(diffBlock(STR.before, "rp-before", it.before, ops, "del"));
+      detail.appendChild(diffBlock(STR.after, "rp-after", it.after, ops, "ins"));
+    }
+    if (it.recommend && it.recommend.choice) {
+      var rt = STR.recommend + choiceLabel(it, it.recommend.choice) +
+        (it.recommend.why ? "（" + it.recommend.why + "）" : "");
+      detail.appendChild(el("div", { class: "rec", text: rt }));
+    }
+    if (it.images && it.images.length) {
+      var imgs = el("div", { class: "rp-images" });
+      it.images.forEach(function (im) { imgs.appendChild(imageNode(im)); });
+      detail.appendChild(imgs);
+    }
+    var eff = effectLines(it);
+    if (eff.length) {
+      var ul = el("ul", { class: "rp-effects" });
+      eff.forEach(function (t) { ul.appendChild(el("li", { text: t })); });
+      detail.appendChild(el("details", null, [el("summary", { text: STR.effects }), ul]));
+    }
+    if (it.evidence && it.evidence.length) {
+      var ev = el("ul", { class: "rp-evidence" });
+      it.evidence.forEach(function (e) {
+        var li = el("li");
+        li.appendChild(isHttps(e.url) ? link(e.url, e.text) : el("span", { text: e.text }));
+        if (e.url && !isHttps(e.url)) li.appendChild(document.createTextNode(" " + e.url));
+        if (e.read) li.appendChild(document.createTextNode(" " + STR.read(e.read)));
+        ev.appendChild(li);
+      });
+      detail.appendChild(el("details", null, [el("summary", { text: STR.evidence }), ev]));
+    }
+    card.appendChild(detail);
+
+    var row = el("div", { class: "choices" });
+    choiceList(it).forEach(function (val) {
+      var b = el("button", { type: "button", "data-choice": val, "aria-pressed": "false", text: choiceLabel(it, val) });
+      b.addEventListener("click", function () {
+        var r = replyOf(it.id);
+        var cur = r && !isStale(it.id) ? r.choice : "";
+        var patch = { choice: cur === val ? "" : val };
+        if (r && isStale(it.id)) { patch.note = r.note; patch.answers = r.answers; }
+        RP.setReply(it.id, patch);
+      });
+      row.appendChild(b);
+    });
+    card.appendChild(row);
+
+    if (it.type === "supply") {
+      (it.asks || []).forEach(function (a) {
+        var id = "ask-" + it.id + "-" + a.id;
+        var box = el("div", { class: "ask" });
+        var lab = el("label", { for: id, text: a.label });
+        if (a.required) lab.appendChild(el("span", { class: "req", text: " *" + STR.required }));
+        var ta = el("textarea", { id: id, "data-ask": a.id, rows: a.kind === "links" ? "3" : "2", maxlength: "10000" });
+        ta.addEventListener("input", function () {
+          var r = replyOf(it.id);
+          var answers = Object.assign({}, r ? r.answers : {});
+          answers[a.id] = a.kind === "links"
+            ? ta.value.split("\n").map(function (s) { return s.trim(); }).filter(Boolean)
+            : ta.value;
+          card.setAttribute("data-expanded", "1");
+          RP.setReply(it.id, { answers: answers });
+        });
+        box.appendChild(lab);
+        box.appendChild(ta);
+        card.appendChild(box);
+      });
+    }
+
+    var noteId = "note-" + it.id;
+    card.appendChild(el("label", { class: "field-label", for: noteId, text: STR.note }));
+    var note = el("textarea", { id: noteId, "data-field": "note", maxlength: "10000" });
+    note.addEventListener("input", function () {
+      card.setAttribute("data-expanded", "1");
+      RP.setReply(it.id, { note: note.value });
+    });
+    card.appendChild(note);
+
+    var tg = el("button", { type: "button", class: "toggle", "data-action": "toggle", text: STR.expand });
+    tg.addEventListener("click", function () {
+      if (card.hasAttribute("data-expanded")) card.removeAttribute("data-expanded");
+      else card.setAttribute("data-expanded", "1");
+      tg.textContent = card.hasAttribute("data-expanded") ? STR.collapse : STR.expand;
+    });
+    card.insertBefore(tg, card.children[1]);
+    return card;
+  }
+
+  function updateCard(id) {
+    var card = cards[id], it = itemById[id], r = replyOf(id);
+    var st = stateOf(id);
+    card.setAttribute("data-state", st);
+    var cur = r && st !== "stale" ? r.choice : "";
+    if (r && st === "stale") cur = "";
+    Array.prototype.forEach.call(card.querySelectorAll("button[data-choice]"), function (b) {
+      b.setAttribute("aria-pressed", b.getAttribute("data-choice") === cur && cur ? "true" : "false");
+    });
+    var label = st === "answered" && !r.choice ? STR.state.comment : STR.state[st];
+    card.querySelector(".rp-state").textContent = label;
+    card.querySelector(".rp-stale-note").hidden = st !== "stale";
+    var tg = card.querySelector(".toggle");
+    tg.textContent = card.hasAttribute("data-expanded") ? STR.collapse : STR.expand;
+    var note = card.querySelector('[data-field="note"]');
+    if (r && document.activeElement !== note) note.value = r.note || "";
+    Array.prototype.forEach.call(card.querySelectorAll("[data-ask]"), function (ta) {
+      var v = r && r.answers ? r.answers[ta.getAttribute("data-ask")] : "";
+      if (document.activeElement === ta) return;
+      ta.value = Array.isArray(v) ? v.join("\n") : (v || "");
+    });
+    card.hidden = !passesFilter(id);
+  }
+
+  function passesFilter(id) {
+    var r = replyOf(id), st = stateOf(id);
+    if (filter === "open") return st !== "answered";
+    if (filter === "discuss" || filter === "unclear") return st !== "stale" && !!r && r.choice === filter;
+    return true;
+  }
+
+  // ===== 7. 頁首、分組、進度、篩選 =====
+  var groupCounters = {};
+  function updateSummary() {
+    var done = 0;
+    items.forEach(function (it) { if (stateOf(it.id) === "answered") done++; });
+    document.getElementById("rp-progress").textContent = STR.progress(done, items.length);
+    Object.keys(groupCounters).forEach(function (g) {
+      var c = groupCounters[g], d = 0;
+      c.ids.forEach(function (id) { if (stateOf(id) === "answered") d++; });
+      c.node.textContent = STR.groupCount(d, c.ids.length);
+    });
+    items.forEach(function (it) { cards[it.id].hidden = !passesFilter(it.id); });
+  }
+  RP.refresh = function () {
+    items.forEach(function (it) { updateCard(it.id); });
+    updateSummary();
+  };
+
+  function renderHeader() {
+    var p = data.page;
+    document.title = p.title;
+    document.getElementById("rp-title").textContent = p.title;
+    document.getElementById("rp-round").textContent = STR.round(p.round);
+    document.getElementById("rp-intro").textContent = p.intro || "";
+    var contact = [];
+    if (p.decider) contact.push(STR.decider(p.decider));
+    if (p.contact) contact.push(p.contact);
+    document.getElementById("rp-contact").textContent = contact.join("　");
+    document.getElementById("rp-status").textContent = STR.storage;
+    var f = document.getElementById("rp-filters");
+    ["all", "open", "discuss", "unclear"].forEach(function (k) {
+      var b = el("button", { type: "button", "data-filter": k, "aria-pressed": k === filter ? "true" : "false", text: STR.filters[k] });
+      b.addEventListener("click", function () {
+        filter = k;
+        Array.prototype.forEach.call(f.children, function (x) {
+          x.setAttribute("aria-pressed", x === b ? "true" : "false");
+        });
+        updateSummary();
+      });
+      f.appendChild(b);
+    });
+  }
+
+  function renderGroups() {
+    var main = document.getElementById("rp-main");
+    var groups = (data.groups || []).slice();
+    var known = {};
+    groups.forEach(function (g) { known[g.id] = true; });
+    var orphans = items.filter(function (it) { return !known[it.group]; });
+    if (orphans.length) groups.push({ id: "", title: STR.otherGroup });
+    groups.forEach(function (g) {
+      var mine = items.filter(function (it) {
+        return g.id === "" && orphans.length ? !known[it.group] : it.group === g.id;
+      });
+      if (!mine.length) return;
+      var count = el("span", { class: "group-count" });
+      groupCounters[g.id || "\u0000other"] = { ids: mine.map(function (i) { return i.id; }), node: count };
+      main.appendChild(el("div", { class: "group-head" }, [
+        el("h2", { class: "group-title", text: g.title }), count
+      ]));
+      mine.forEach(function (it) {
+        var c = buildCard(it);
+        cards[it.id] = c;
+        main.appendChild(c);
+      });
+    });
+  }
+
+  // ===== 8. 填寫者身分 =====
+  function randomId() {
+    var a = new Uint8Array(8);
+    crypto.getRandomValues(a);
+    return Array.prototype.map.call(a, function (x) { return ("0" + x.toString(16)).slice(-2); }).join("");
+  }
+  function loadIdentity() {
+    try {
+      var s = JSON.parse(localStorage.getItem(IDENTITY_KEY) || "null");
+      if (s && typeof s.by === "string" && /^[0-9a-f]{16}$/.test(s.respondent_id)) return s;
+    } catch (e) { /* 無法暫存時只存在記憶體 */ }
+    return null;
+  }
+  function saveIdentity() {
+    try { localStorage.setItem(IDENTITY_KEY, JSON.stringify(RP.identity)); } catch (e) { /* 同上 */ }
+  }
+  function renderIdentity() {
+    var box = document.getElementById("rp-identity");
+    var who = document.getElementById("rp-who");
+    var named = !!RP.identity.by;
+    box.hidden = named;
+    who.textContent = "";
+    if (named) {
+      who.appendChild(document.createTextNode(STR.whoIs(RP.identity.by) + " "));
+      var ed = el("button", { type: "button", class: "toggle", "data-action": "edit-name", text: STR.nameEdit });
+      ed.addEventListener("click", function () {
+        document.getElementById("rp-name").value = RP.identity.by;
+        box.hidden = false;
+        document.getElementById("rp-name").focus();
+      });
+      who.appendChild(ed);
+    }
+  }
+  function initIdentity() {
+    var saved = loadIdentity();
+    RP.identity = saved || { by: "", respondent_id: randomId() };
+    if (!saved) saveIdentity();
+    document.querySelector('#rp-identity label').textContent = STR.namePrompt;
+    var input = document.getElementById("rp-name");
+    var btn = document.querySelector('#rp-identity [data-action="save-name"]');
+    btn.textContent = STR.nameSave;
+    function commit() {
+      var v = input.value.trim().slice(0, 100);
+      if (!v) return;
+      RP.identity.by = v;
+      saveIdentity();
+      renderIdentity();
+    }
+    btn.addEventListener("click", commit);
+    input.addEventListener("keydown", function (e) { if (e.key === "Enter") commit(); });
+    renderIdentity();
+  }
+
+  // ===== 9. 啟動 =====
+  renderHeader();
+  renderGroups();
+  initIdentity();
+  RP.refresh();
 })();
 </script>
 </body>

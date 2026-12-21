@@ -1,0 +1,169 @@
+import pytest
+
+pytestmark = pytest.mark.page
+
+COMMON = ["verify", "unclear", "discuss"]
+
+
+def choices(card):
+    return [b.get_attribute("data-choice") for b in card.locator("button[data-choice]").all()]
+
+
+def test_cards_grouped_and_typed(browser_page, page_html):
+    p = browser_page
+    p.goto(page_html)
+    assert p.locator("h2.group-title").count() == 2
+    assert p.locator("article.card").count() == 4
+    a = choices(p.locator('article.card[data-id="a-1"]'))
+    assert {"approve", "keep"} <= set(a) and set(COMMON) <= set(a)
+    c = choices(p.locator('article.card[data-id="c-1"]'))
+    assert {"opt:merge", "opt:split", "none"} <= set(c) and set(COMMON) <= set(c)
+    s_card = p.locator('article.card[data-id="s-1"]')
+    s = choices(s_card)
+    assert "skip" in s and set(COMMON) <= set(s)
+    assert s_card.locator("[data-ask]").count() == 2
+    assert s_card.locator('[data-ask="img"]').count() == 1
+    assert p.locator("img").count() == 1  # s-1 的內嵌圖
+
+
+def test_recommend_marked_not_selected(browser_page, page_html):
+    p = browser_page
+    p.goto(page_html)
+    card = p.locator('article.card[data-id="a-1"]')
+    assert "原句漏掉色覺異常" in card.inner_text()
+    assert "建議" in card.inner_text()
+    pressed = [b.get_attribute("aria-pressed") for b in p.locator("button[data-choice]").all()]
+    assert pressed and all(v == "false" for v in pressed)
+
+
+def test_choice_toggle_and_collapse(browser_page, page_html):
+    p = browser_page
+    p.goto(page_html)
+    card = p.locator('article.card[data-id="a-1"]')
+    btn = card.locator('button[data-choice="approve"]')
+    assert card.get_attribute("data-state") == "open"
+    btn.click()
+    assert btn.get_attribute("aria-pressed") == "true"
+    assert card.get_attribute("data-state") == "answered"
+    assert p.evaluate("RP.state['a-1'].choice") == "approve"
+    btn.click()
+    assert btn.get_attribute("aria-pressed") == "false"
+    assert card.get_attribute("data-state") == "open"
+
+
+def test_note_only_counts_as_answered(browser_page, page_html):
+    p = browser_page
+    p.goto(page_html)
+    before = p.locator("#rp-progress").inner_text()
+    card = p.locator('article.card[data-id="a-1"]')
+    card.locator('textarea[data-field="note"]').fill("先留言")
+    assert card.get_attribute("data-state") == "answered"
+    assert "已留言" in card.inner_text()
+    after = p.locator("#rp-progress").inner_text()
+    assert "0 / 4" in before and "1 / 4" in after
+
+
+def test_diff_marks_changes(browser_page, tmp_page, edit_items, build_url):
+    def fn(d):
+        it = d["items"][0]
+        it["before"], it["after"] = "甲乙丙", "甲丁丙"
+    edit_items(fn)
+    p = browser_page
+    p.goto(build_url(tmp_page))
+    card = p.locator('article.card[data-id="a-1"]')
+    assert card.locator(".rp-before del").all_inner_texts() == ["乙"]
+    assert card.locator(".rp-after ins").all_inner_texts() == ["丁"]
+    assert card.locator(".rp-before").inner_text().replace("\n", "").endswith("甲乙丙")
+
+
+def test_diff_too_long_falls_back_to_plain(browser_page, tmp_page, edit_items, build_url):
+    def fn(d):
+        it = d["items"][0]
+        it["before"], it["after"] = "甲" * 4001, "乙" * 4001
+    edit_items(fn)
+    p = browser_page
+    p.goto(build_url(tmp_page))
+    card = p.locator('article.card[data-id="a-1"]')
+    assert card.locator("del, ins").count() == 0
+    assert "乙" * 4001 in card.inner_text()
+
+
+def test_untrusted_text_and_links_render_as_text(browser_page, tmp_page, edit_items, build_url):
+    def fn(d):
+        a = d["items"][0]
+        a["question"] = '<img src=x onerror="window.pwned=1">'
+        a["evidence"] = [
+            {"text": "壞連結", "url": "javascript:window.pwned=1", "read": "摘要"},
+            {"text": "好連結", "url": "https://example.org/x", "read": "全文"},
+        ]
+    edit_items(fn)
+    p = browser_page
+    p.goto(build_url(tmp_page))
+    p.wait_for_timeout(200)
+    assert '<img src=x onerror="window.pwned=1">' in p.locator("body").inner_text()
+    assert p.evaluate("window.pwned") is None
+    assert p.evaluate(
+        "[...document.querySelectorAll('a')].filter(a => /^javascript:/i.test(a.getAttribute('href')||'')).length") == 0
+    p.locator('article.card[data-id="a-1"] summary', has_text="出處").click()
+    assert "javascript:window.pwned=1" in p.locator("body").inner_text()
+    good = p.locator('a[href="https://example.org/x"]')
+    assert good.count() == 1
+    rel = good.get_attribute("rel")
+    assert "noopener" in rel and "noreferrer" in rel
+
+
+def test_name_prompt_and_respondent_id(browser_page, page_html):
+    p = browser_page
+    p.goto(page_html)
+    name = p.locator('input[data-field="name"]')
+    assert name.is_visible()
+    name.fill("小明")
+    p.locator('button[data-action="save-name"]').click()
+    assert p.evaluate("RP.identity.by") == "小明"
+    rid = p.evaluate("RP.identity.respondent_id")
+    import re
+    assert re.fullmatch(r"[0-9a-f]{16}", rid)
+    p.reload()
+    assert not p.locator('input[data-field="name"]').is_visible()
+    assert p.evaluate("RP.identity.by") == "小明"
+    assert p.evaluate("RP.identity.respondent_id") == rid
+
+
+def test_header_and_handled(browser_page, tmp_page, edit_items, build_url):
+    edit_items(lambda d: d["page"].update(round=2))
+    # round 2 需要另一個 items 快照：直接 build 到第 2 輪即可（rounds/r2 不存在）
+    p = browser_page
+    p.goto(build_url(tmp_page))
+    head = p.locator("header").inner_text()
+    for s in ("示範課程：講者確認", "請逐項看過", "第 2 輪", "填完請回對話說"):
+        assert s in head
+    card = p.locator('article.card[data-id="a-2"]')
+    assert "上一輪的處理結果" in card.inner_text()
+    assert "上一輪已改成較保守的說法" in card.inner_text()
+    assert "parts/P0.json" not in p.locator("body").inner_text()
+
+
+def test_filters(browser_page, page_html):
+    p = browser_page
+    p.goto(page_html)
+    a1 = p.locator('article.card[data-id="a-1"]')
+    a1.locator('button[data-choice="approve"]').click()
+    p.locator('#rp-filters button[data-filter="open"]').click()
+    assert a1.is_hidden()
+    assert p.locator('article.card[data-id="a-2"]').is_visible()
+    p.locator('article.card[data-id="a-2"] button[data-choice="unclear"]').click()
+    p.locator('#rp-filters button[data-filter="unclear"]').click()
+    visible = [c.get_attribute("data-id") for c in p.locator("article.card").all() if c.is_visible()]
+    assert visible == ["a-2"]
+    p.locator('#rp-filters button[data-filter="all"]').click()
+    assert a1.is_visible()
+
+
+def test_stale_reply_not_answered(browser_page, page_html):
+    p = browser_page
+    p.goto(page_html)
+    p.evaluate("""RP.state['a-1'] = {choice:'approve', note:'', answers:{}, hash:'deadbeef', at:'x', bulk:false};
+                  RP.refresh && RP.refresh()""")
+    card = p.locator('article.card[data-id="a-1"]')
+    assert card.get_attribute("data-state") == "stale"
+    assert "題目已更新" in card.inner_text()
