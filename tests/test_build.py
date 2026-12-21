@@ -152,3 +152,30 @@ def test_path_escape_image_rejected_writes_nothing(tmp_page):
         build_page(tmp_page)
     assert not (tmp_page / "review.html").exists()
     assert not (tmp_page / "rounds").exists()
+
+
+def test_build_writes_hashes_json_before_snapshot_html(tmp_page, monkeypatch):
+    import build
+    order = []
+    real = build.os.replace
+
+    def rec(src, dst):
+        order.append(Path(dst).resolve())
+        return real(src, dst)
+
+    monkeypatch.setattr(build.os, "replace", rec)
+    build_page(tmp_page)
+    snap = tmp_page / "rounds" / "r1"
+    hashes = json.loads((snap / "hashes.json").read_text(encoding="utf-8"))
+    data, _ = embedded(tmp_page / "review.html")
+    assert hashes == {i["id"]: i["hash"] for i in data["items"]}
+    assert order.index((snap / "hashes.json").resolve()) < order.index((snap / "review.html").resolve())
+
+
+def test_same_round_check_uses_hashes_json(tmp_page):
+    build_page(tmp_page)
+    (tmp_page / "rounds" / "r1" / "review.html").write_text("damaged", encoding="utf-8")
+    build_page(tmp_page)  # 指紋從 hashes.json 讀，快照頁面壞了也不影響同輪重建
+    (tmp_page / "img.png").write_bytes(b"different image bytes")
+    with pytest.raises(BuildError):
+        build_page(tmp_page)

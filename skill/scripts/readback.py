@@ -1,20 +1,13 @@
 """把回覆檔或 Artifact 資料庫匯出驗證後存進 replies/r<n>/。只用標準函式庫。"""
 import argparse
 import json
-import re
 import sys
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).parent))
 
-from rp_replies import (LIMITS, ReplyError, db_lines, group_db_docs, load_snapshot,  # noqa: E402
-                        parse_reply_file, validate_reply, write_reply, _check_size)
-
-
-def _latest_round(page_dir: Path) -> int | None:
-    rounds = [int(m.group(1)) for p in (page_dir / "rounds").glob("r*")
-              if (m := re.fullmatch(r"r(\d+)", p.name))]
-    return max(rounds) if rounds else None
+from rp_replies import (LIMITS, ReplyError, db_lines, group_db_docs, is_tombstone,  # noqa: E402
+                        load_snapshot, parse_reply_file, validate_reply, write_reply, _check_size)
 
 
 def _kind(raw: bytes) -> str:
@@ -46,10 +39,12 @@ def _store(page_dir: Path, reply: dict, snapshot: dict, label: str) -> None:
     for s in skipped:
         print(f"略過（{label}）：{s}")
     path = write_reply(page_dir, clean)
+    tombs = sum(1 for e in clean["replies"].values() if is_tombstone(e))
     if path is None:
         print(f"已存在，未新增（{label}）：{clean['by'] or '（未填姓名）'}")
     else:
-        print(f"寫入：{path.relative_to(page_dir).as_posix()}（{len(clean['replies'])} 項）")
+        extra = f"，另有清除紀錄 {tombs} 項" if tombs else ""
+        print(f"寫入：{path.relative_to(page_dir).as_posix()}（{len(clean['replies']) - tombs} 項{extra}）")
 
 
 def main(argv=None) -> int:
@@ -58,7 +53,7 @@ def main(argv=None) -> int:
     ap = argparse.ArgumentParser(description="驗證回覆並存進 replies/r<n>/")
     ap.add_argument("page_dir", type=Path)
     ap.add_argument("inputs", nargs="+", type=Path)
-    ap.add_argument("--round", type=int, help="db 匯出所屬輪次（預設最新一輪）")
+    ap.add_argument("--round", type=int, help="db 匯出所屬輪次（輸入含 db 匯出時必填）")
     a = ap.parse_args(argv)
     page_dir = a.page_dir
     rejected = 0
@@ -82,10 +77,10 @@ def main(argv=None) -> int:
             print(f"拒絕 {path.name}：{e}", file=sys.stderr)
 
     if db_docs:
-        rnd = a.round or _latest_round(page_dir)
+        rnd = a.round
         try:
             if rnd is None:
-                raise ReplyError("找不到任何輪次快照")
+                raise ReplyError("db 匯出沒有記錄輪次，請加 --round n（n 為匯出的 collection r<n> 的輪次）")
             snap = load_snapshot(page_dir, rnd)
             ids = {i["id"] for i in snap.get("items", []) if isinstance(i, dict) and "id" in i}
             skipped: list[str] = []

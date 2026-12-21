@@ -12,8 +12,8 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).parent))
 
-from rp_items import FORMAT, item_hash, normalize_name  # noqa: E402
-from rp_replies import ReplyError, load_snapshot, parse_reply_file, validate_reply  # noqa: E402
+from rp_items import FORMAT, normalize_name, snapshot_hashes  # noqa: E402
+from rp_replies import ReplyError, is_tombstone, load_snapshot, parse_reply_file, validate_reply  # noqa: E402
 
 STATUS_LABEL = {
     "approved": "全體核准", "approved_with_note": "核准附備註（要照備註修改）", "kept": "維持原樣",
@@ -81,6 +81,21 @@ def _status_one_choice(item: dict, choice: str, valid: list[dict], answers: dict
     return "commented"
 
 
+def _person_key(r: dict) -> str:
+    """同一人：姓名正規化後相同；沒填姓名時改用 respondent_id（都沒有時以檔案區分）。"""
+    name = normalize_name(r["by"])
+    if name:
+        return name
+    return ("id:" + r["respondent_id"]) if r["respondent_id"] else ("file:" + r["_file"])
+
+
+def _who(r: dict) -> str:
+    """顯示用姓名；沒填姓名的以填寫者代號標示。"""
+    if r["by"].strip():
+        return r["by"]
+    return f"（未填姓名，代號 {r['respondent_id'][:8] or r.get('file') or r.get('_file', '')}）"
+
+
 def merge_round(page_dir: Path, round_: int | None = None) -> dict:
     page_dir = Path(page_dir)
     if round_ is None:
@@ -90,25 +105,30 @@ def merge_round(page_dir: Path, round_: int | None = None) -> dict:
     snapshot = load_snapshot(page_dir, round_)
     page = snapshot.get("page", {})
     items = [i for i in snapshot.get("items", []) if isinstance(i, dict) and isinstance(i.get("id"), str)]
-    hashes = {i["id"]: item_hash(i, page_dir) for i in items}
+    # 指紋取自該輪建置時存下的快照，不從目前的檔案重算（圖檔之後被換掉或刪掉，舊回覆仍然有效）
+    try:
+        snap_hashes = snapshot_hashes(page_dir / "rounds" / f"r{round_}")
+        hashes = {i["id"]: snap_hashes[i["id"]] for i in items}
+    except (ValueError, KeyError) as e:
+        raise ReplyError(f"第 {round_} 輪快照的指紋不完整：{e}")
     respondents = [n for n in page.get("respondents", []) if isinstance(n, str)]
 
     replies, unreadable = _read_replies(page_dir, round_, snapshot)
 
-    # 填寫者（正規化姓名）
-    people: dict[str, str] = {}      # key -> 顯示姓名
+    # 填寫者（正規化姓名；沒填姓名的依 respondent_id）
+    names: dict[str, str] = {}       # key -> 顯示姓名
     rids: dict[str, set] = {}
     for r in replies:
-        key = normalize_name(r["by"])
-        people.setdefault(key, r["by"])
+        key = _person_key(r)
+        names.setdefault(key, _who(r))
         if r["respondent_id"]:
             rids.setdefault(key, set()).add(r["respondent_id"])
 
-    # 每人每項：at 最新者勝出，其餘為重複
+    # 每人每項：at 最新者勝出（清除紀錄也參與），其餘為重複
     per_item: dict[str, dict[str, dict]] = {i["id"]: {} for i in items}
     dups: dict[str, list[dict]] = {i["id"]: [] for i in items}
     for r in replies:
-        key = normalize_name(r["by"])
+        key = _person_key(r)
         for iid, e in r["replies"].items():
             rec = {"by": r["by"], "respondent_id": r["respondent_id"], "choice": e["choice"],
                    "note": e["note"], "answers": e["answers"], "at": e["at"], "bulk": e["bulk"],
@@ -116,20 +136,26 @@ def merge_round(page_dir: Path, round_: int | None = None) -> dict:
             old = per_item[iid].get(key)
             if old is None:
                 per_item[iid][key] = rec
-            elif rec["at"] >= old["at"]:
-                dups[iid].append(old)
-                per_item[iid][key] = rec
+                continue
+            if rec["at"] >= old["at"]:
+                per_item[iid][key] = rec   # 新的勝出，被取代的 old 列為重複
             else:
-                dups[iid].append(rec)
+                old = rec                  # 這一筆較舊，列為重複
+            if not is_tombstone(old):
+                dups[iid].append(old)
 
     resp_keys = {normalize_name(n): n for n in respondents}
+    live_people: set[str] = set()
     out_items: dict[str, dict] = {}
     counts: dict[str, int] = {}
     for item in items:
         iid = item["id"]
         h = hashes[iid]
-        cur = per_item[iid]
+        # 勝出的是清除紀錄：這個人對這一項等於沒有回覆
+        cur = {k: r for k, r in per_item[iid].items() if not is_tombstone(r)}
+        live_people |= set(cur)
         valid = [r for r in cur.values() if r["hash"] == h]
+        valid_keys = {k for k, r in cur.items() if r["hash"] == h}
         stale = [r for r in cur.values() if r["hash"] != h]
         def _eff(r, item=item):
             if r["choice"]:
@@ -154,7 +180,7 @@ def merge_round(page_dir: Path, round_: int | None = None) -> dict:
                 choice = ""
             status = _status_one_choice(item, choice, valid, answers)
 
-        pending = [n for k, n in resp_keys.items() if k not in {normalize_name(r["by"]) for r in valid}]
+        pending = [n for k, n in resp_keys.items() if k not in valid_keys]
         if pending and status not in _KEEP_STATUS:
             status = "incomplete"
 
@@ -163,7 +189,7 @@ def merge_round(page_dir: Path, round_: int | None = None) -> dict:
             "status": status,
             "choice": choice,
             "hash": h,
-            "notes": [{"by": r["by"], "note": r["note"]} for r in valid if r["note"].strip()],
+            "notes": [{"by": _who(r), "note": r["note"]} for r in valid if r["note"].strip()],
             "answers": answers,
             "bulk": any(r["bulk"] for r in valid),
             "pending": pending,
@@ -172,10 +198,11 @@ def merge_round(page_dir: Path, round_: int | None = None) -> dict:
             "duplicates": dups[iid],
         }
 
-    submitted = set(people)
-    missing_people = [n for k, n in resp_keys.items() if k not in submitted]
+    # 只有清除紀錄的人不算填寫者
+    people = {k: n for k, n in names.items() if k in live_people}
+    missing_people = [n for k, n in resp_keys.items() if k not in people]
     unexpected = [n for k, n in people.items() if resp_keys and k not in resp_keys]
-    ambiguous = [{"name": people[k], "respondent_ids": sorted(v)} for k, v in rids.items() if len(v) >= 2]
+    ambiguous = [{"name": names[k], "respondent_ids": sorted(v)} for k, v in rids.items() if len(v) >= 2]
 
     return {
         "format": FORMAT,
@@ -226,16 +253,16 @@ def render_markdown(decisions: dict, snapshot: dict) -> str:
                 bulk = "　[批次]" if r["bulk"] else ""
                 note = f"　備註：{_md_text(r['note'])}" if r["note"].strip() else ""
                 ans = f"　回答：{_md_text(json.dumps(r['answers'], ensure_ascii=False))}" if r["answers"] else ""
-                lines.append(f"- {_md_text(r['by'])}：{_md_text(r['choice']) or '（只留言）'}{bulk}{note}{ans}")
+                lines.append(f"- {_md_text(_who(r))}：{_md_text(r['choice']) or '（只留言）'}{bulk}{note}{ans}")
             for r in d["stale_replies"]:
-                lines.append(f"- {_md_text(r['by'])}：{_md_text(r['choice']) or '（只留言）'}　[過期，不計]")
+                lines.append(f"- {_md_text(_who(r))}：{_md_text(r['choice']) or '（只留言）'}　[過期，不計]")
             if d["pending"]:
                 lines.append(f"- 還沒填：{'、'.join(_md_text(n) for n in d['pending'])}")
             lines.append("")
 
     dup_rows = [(iid, r) for iid, d in decisions["items"].items() for r in d["duplicates"]]
     lines += ["## 重複回覆（已被同一人較新的回覆取代，原始檔仍保留）", ""]
-    lines += [f"- {_md_text(iid)}：{_md_text(r['by'])} {_md_text(r['at'])} {_md_text(r['choice']) or '（只留言）'}（{_md_text(r['file'])}）"
+    lines += [f"- {_md_text(iid)}：{_md_text(_who(r))} {_md_text(r['at'])} {_md_text(r['choice']) or '（只留言）'}（{_md_text(r['file'])}）"
               for iid, r in dup_rows] or ["（無）"]
     lines += ["", "## 名單外填寫者", ""]
     lines += [f"- {_md_text(n)}" for n in decisions["unexpected_people"]] or ["（無）"]

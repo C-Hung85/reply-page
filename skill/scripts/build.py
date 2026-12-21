@@ -4,14 +4,13 @@ import base64
 import json
 import mimetypes
 import os
-import re
 import sys
 from dataclasses import dataclass
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).parent))
 
-from rp_items import _is_local_src, is_https, item_hash, load_items, validate_items  # noqa: E402
+from rp_items import _is_local_src, is_https, item_hash, load_items, snapshot_hashes, validate_items  # noqa: E402
 
 SLOT = "/*__RP_DATA__*/"
 TEMPLATE = Path(__file__).resolve().parent.parent / "template.html"
@@ -54,15 +53,14 @@ def _embed_images(item: dict, page_dir: Path, budget: dict, errors: list[str]) -
     return embedded
 
 
-def _check_snapshot_hashes(snap_html: Path, page_data: dict, rnd: int) -> None:
+def _check_snapshot_hashes(snap_dir: Path, new: dict, rnd: int) -> None:
     hint = f"請先把 page.round 加一再建置（目前第 {rnd} 輪，round {rnd}）"
     try:
-        text = snap_html.read_text(encoding="utf-8")
-        m = re.search(r'<script id="rp-data" type="application/json">(.*?)</script>', text, re.S)
-        old = {i["id"]: i["hash"] for i in json.loads(m.group(1))["items"]}
-    except (OSError, ValueError, AttributeError, KeyError, TypeError):
-        raise BuildError([f"第 {rnd} 輪的快照 review.html 遺失或無法解析；{hint}"])
-    new = {i["id"]: i["hash"] for i in page_data["items"]}
+        if not (snap_dir / "review.html").is_file():
+            raise ValueError("快照 review.html 遺失")
+        old = snapshot_hashes(snap_dir)
+    except ValueError:
+        raise BuildError([f"第 {rnd} 輪快照的指紋（hashes.json 或 review.html）遺失或無法解析；{hint}"])
     if old != new:
         raise BuildError([f"第 {rnd} 輪快照的項目指紋與目前不同（例如本機圖片被換掉）；{hint}"])
 
@@ -109,8 +107,9 @@ def build_page(page_dir: Path, items_path: Path | None = None, out: Path | None 
     if any_local:
         warnings.append(PRIVACY)
 
+    hashes = {i["id"]: i["hash"] for i in page_data["items"]}
     if snap_exists:
-        _check_snapshot_hashes(snap_dir / "review.html", page_data, rnd)
+        _check_snapshot_hashes(snap_dir, hashes, rnd)
 
     template = TEMPLATE.read_text(encoding="utf-8")
     if SLOT not in template:
@@ -120,7 +119,10 @@ def build_page(page_dir: Path, items_path: Path | None = None, out: Path | None 
 
     targets = [(out, html)]
     if not snap_exists:
-        targets += [(snap_items, raw_items), (snap_dir / "review.html", html)]
+        # hashes.json 先於快照 review.html 寫入：merge 以它驗證這一輪的回覆
+        hashes_json = (json.dumps(hashes, ensure_ascii=False, indent=2) + "\n").encode("utf-8")
+        targets += [(snap_items, raw_items), (snap_dir / "hashes.json", hashes_json),
+                    (snap_dir / "review.html", html)]
     tmps = []
     try:
         for target, content in targets:

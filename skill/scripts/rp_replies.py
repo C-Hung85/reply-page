@@ -115,11 +115,6 @@ def group_db_docs(docs: list[dict], page: str, round_: int, item_ids=None,
             for p in people.values()]
 
 
-def parse_db_export(raw: bytes, page: str, round_: int, item_ids=None,
-                    skipped: list[str] | None = None) -> list[dict]:
-    return group_db_docs(db_lines(raw), page, round_, item_ids, skipped)
-
-
 def _clean_answers(item: dict, answers, label: str, skipped: list[str]) -> dict:
     if answers is None:
         return {}
@@ -165,6 +160,14 @@ def _has_content(choice: str, note: str, answers: dict) -> bool:
     return any((v if isinstance(v, list) else str(v).strip()) for v in answers.values())
 
 
+def is_tombstone(entry: dict) -> bool:
+    """清除紀錄：填寫者在頁面上清掉回覆後留下的空白回覆（沒有選項、備註或答案，但有 hash 與 at）。
+
+    它參與「同一人同一項取 at 最新」，讓較舊的回覆不會復活；本身不計入任何統計。
+    """
+    return not _has_content(entry.get("choice", ""), entry.get("note", ""), entry.get("answers", {}))
+
+
 def validate_reply(reply: dict, snapshot: dict) -> tuple[dict, list[str]]:
     page = snapshot.get("page", {}) if isinstance(snapshot, dict) else {}
     if reply.get("page") != page.get("id"):
@@ -203,13 +206,15 @@ def validate_reply(reply: dict, snapshot: dict) -> tuple[dict, list[str]]:
         if len(note) > LIMITS["text"]:
             skipped.append(f"{iid}：note 超過 {LIMITS['text']} 字，已略過")
             continue
+        n_skipped = len(skipped)
         answers = _clean_answers(item, e.get("answers"), iid, skipped)
         h, at, bulk = e.get("hash", ""), e.get("at", ""), e.get("bulk", False)
         if not isinstance(h, str) or not re.fullmatch(r"[0-9a-f]{16}", h):
             skipped.append(f"{iid}：hash 不是 16 位小寫十六進位，已略過")
             continue
-        if not _has_content(choice, note, answers):
-            skipped.append(f"{iid}：空白回覆（沒有選項、備註或答案），已略過")
+        # 原本就是空白的回覆是清除紀錄，保留；內容在檢查時全被移除的不能當成清除紀錄
+        if not _has_content(choice, note, answers) and len(skipped) > n_skipped:
+            skipped.append(f"{iid}：檢查後沒有剩下任何內容，已略過")
             continue
         clean[iid] = {
             "choice": choice, "note": note, "answers": answers,

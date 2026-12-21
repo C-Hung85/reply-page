@@ -1,4 +1,5 @@
 import json
+import shutil
 from pathlib import Path
 
 import pytest
@@ -202,13 +203,16 @@ def test_real_disagree_with_comment_only(page):
 
 
 def _drop_required(page):
-    p = page / "rounds" / "r1" / "items.json"
+    """以「補資料各欄都非必填」的 items.json 重新建置第 1 輪（指紋取自建置時的快照）。"""
+    shutil.rmtree(page / "rounds")
+    p = page / "items.json"
     data = json.loads(p.read_text(encoding="utf-8"))
     for it in data["items"]:
         if it["id"] == "s-1":
             for a in it["asks"]:
                 a["required"] = False
     p.write_text(json.dumps(data, ensure_ascii=False), encoding="utf-8")
+    build_page(page)
 
 
 def test_supply_without_required_asks(page):
@@ -244,11 +248,10 @@ def test_markdown_shows_duplicates_and_stale(page):
 
 def test_two_rounds_default_latest_and_round_option(page):
     _put(page, "甲", {"a-1": _entry(page, "a-1", "approve")})
-    r2 = page / "rounds" / "r2"
-    r2.mkdir()
-    data = json.loads((page / "rounds" / "r1" / "items.json").read_text(encoding="utf-8"))
+    data = json.loads((page / "items.json").read_text(encoding="utf-8"))
     data["page"]["round"] = 2
-    (r2 / "items.json").write_text(json.dumps(data, ensure_ascii=False), encoding="utf-8")
+    (page / "items.json").write_text(json.dumps(data, ensure_ascii=False), encoding="utf-8")
+    build_page(page)
     assert merge.main([str(page)]) == 0
     assert json.loads((page / "decisions-r2.json").read_text(encoding="utf-8"))["round"] == 2
     assert not (page / "decisions-r1.json").exists()
@@ -286,3 +289,65 @@ def test_supply_comment_only_vs_skip_is_skipped(page):
     _put(page, "甲", {"s-1": _entry(page, "s-1", "", note="先留言")}, rid="rid-0001")
     _put(page, "乙", {"s-1": _entry(page, "s-1", "skip")}, rid="rid-0002")
     assert _status(page, "s-1") == "skipped"
+
+
+# ---- 最終審查修正 ----
+
+@pytest.mark.parametrize("change", ["replace", "delete"])
+def test_snapshot_hashes_survive_image_swap(page, change):
+    """第 1 輪的回覆依快照時的指紋驗證；之後換掉或刪掉圖檔不會讓它過期。"""
+    _put(page, "甲", {"s-1": _entry(page, "s-1", "skip")})
+    img = page / "img.png"
+    if change == "replace":
+        img.write_bytes(b"replaced image bytes")
+    else:
+        img.unlink()
+    assert _status(page, "s-1") == "skipped"
+
+
+def test_snapshot_hashes_fallback_to_snapshot_html(page):
+    """舊快照沒有 hashes.json 時，改從 rounds/r<n>/review.html 的頁面資料讀指紋。"""
+    _put(page, "甲", {"s-1": _entry(page, "s-1", "skip")})
+    (page / "rounds" / "r1" / "hashes.json").unlink(missing_ok=True)
+    (page / "img.png").write_bytes(b"replaced image bytes")
+    assert _status(page, "s-1") == "skipped"
+
+
+T1, T2 = "2026-12-21T09:00:00Z", "2026-12-21T10:00:00Z"
+
+
+def test_tombstone_clears_older_reply_from_same_person(page):
+    _put(page, "甲", {"a-1": _entry(page, "a-1", "approve", at=T1)})
+    _put(page, "甲", {"a-1": _entry(page, "a-1", "", at=T2)})
+    d = merge.merge_round(page)
+    a1 = d["items"]["a-1"]
+    assert a1["status"] == "missing"
+    assert a1["replies"] == [] and a1["notes"] == [] and a1["stale_replies"] == []
+    assert d["people"] == []
+    assert d["counts"].get("approved", 0) == 0
+
+
+def test_tombstone_with_other_people(page):
+    _put(page, "甲", {"a-1": _entry(page, "a-1", "approve", at=T1)}, rid="rid-0001")
+    _put(page, "甲", {"a-1": _entry(page, "a-1", "", at=T2)}, rid="rid-0001")
+    _put(page, "乙", {"a-1": _entry(page, "a-1", "keep", at=T1)}, rid="rid-0002")
+    d = merge.merge_round(page)
+    assert d["items"]["a-1"]["status"] == "kept"
+    assert d["people"] == ["乙"]
+
+
+def test_older_tombstone_does_not_hide_newer_reply(page):
+    _put(page, "甲", {"a-1": _entry(page, "a-1", "", at=T1)})
+    _put(page, "甲", {"a-1": _entry(page, "a-1", "approve", at=T2)})
+    d = merge.merge_round(page)
+    assert d["items"]["a-1"]["status"] == "approved"
+    assert d["items"]["a-1"]["duplicates"] == []  # 被取代的清除紀錄不列為重複回覆
+
+
+def test_anonymous_respondents_are_not_merged(page):
+    _put(page, "", {"a-1": _entry(page, "a-1", "approve")}, rid="aaaa000011112222")
+    _put(page, "", {"a-1": _entry(page, "a-1", "keep")}, rid="bbbb000011112222")
+    d = merge.merge_round(page)
+    assert d["items"]["a-1"]["status"] == "disagree"
+    assert len(d["people"]) == 2
+    assert len(d["items"]["a-1"]["replies"]) == 2

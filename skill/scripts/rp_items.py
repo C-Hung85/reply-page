@@ -67,6 +67,30 @@ def item_hash(item: dict, base_dir: Path) -> str:
     return hashlib.sha256(text.encode("utf-8")).hexdigest()[:16]
 
 
+def snapshot_hashes(snap_dir: Path) -> dict[str, str]:
+    """該輪快照建置時的指紋 {項目 id: hash}。
+
+    先讀 hashes.json；較舊的快照沒有這個檔時，改讀快照 review.html 內嵌的頁面資料。
+    讀不到或格式不對時 raise ValueError。
+    """
+    snap_dir = Path(snap_dir)
+    try:
+        path = snap_dir / "hashes.json"
+        if path.is_file():
+            data = json.loads(path.read_text(encoding="utf-8"))
+        else:
+            text = (snap_dir / "review.html").read_text(encoding="utf-8")
+            m = re.search(r'<script id="rp-data" type="application/json">(.*?)</script>', text, re.S)
+            if not m:
+                raise ValueError("快照 review.html 找不到頁面資料")
+            data = {i["id"]: i["hash"] for i in json.loads(m.group(1))["items"]}
+    except (OSError, KeyError, TypeError, RecursionError) as e:
+        raise ValueError(f"讀不到 {snap_dir} 的指紋：{e}")
+    if not isinstance(data, dict) or not all(isinstance(k, str) and isinstance(v, str) for k, v in data.items()):
+        raise ValueError(f"{snap_dir} 的指紋格式不正確")
+    return data
+
+
 def allowed_choice(item: dict, choice: str) -> bool:
     if not isinstance(choice, str) or not isinstance(item, dict):
         return False
@@ -85,6 +109,12 @@ def allowed_choice(item: dict, choice: str) -> bool:
 
 def _nes(v) -> bool:
     return isinstance(v, str) and bool(v.strip())
+
+
+def _dup_ids(entries: list, msg: str) -> list[str]:
+    ids = [e["id"] for e in entries if isinstance(e, dict) and isinstance(e.get("id"), str)]
+    dups = sorted({i for i in ids if ids.count(i) > 1})
+    return [f"{msg}：{', '.join(dups)}"] if dups else []
 
 
 def _jargon_hits(text, extra):
@@ -172,6 +202,7 @@ def validate_items(data: dict, base_dir: Path, jargon: list[str] = ()) -> tuple[
                 for o in opts:
                     if not isinstance(o, dict) or not _nes(o.get("id")) or not _nes(o.get("label")):
                         errors.append(f"{label}：options 每項需是物件，且有 id 與 label")
+                errors += _dup_ids(opts, f"{label}：options 的 id 重複")
         elif t == "supply":
             asks = item.get("asks")
             if not isinstance(asks, list) or not asks:
@@ -181,6 +212,7 @@ def validate_items(data: dict, base_dir: Path, jargon: list[str] = ()) -> tuple[
                     if (not isinstance(a, dict) or not _nes(a.get("id")) or not _nes(a.get("label"))
                             or a.get("kind") not in ("text", "links")):
                         errors.append(f"{label}：asks 每項需是物件，有 id、label，kind 為 text 或 links")
+                errors += _dup_ids(asks, f"{label}：asks 的 id 重複")
 
         rec = item.get("recommend")
         if rec is not None:

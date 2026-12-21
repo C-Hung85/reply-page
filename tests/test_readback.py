@@ -137,7 +137,7 @@ def test_proto_keys_are_plain_data(tmp_page, tmp_path, capsys):
 
 def test_db_export_split_per_person(tmp_page):
     build_page(tmp_page)
-    assert _run(tmp_page, FIXTURES / "dblist_sample.jsonl") == 0
+    assert _run(tmp_page, FIXTURES / "dblist_sample.jsonl", extra=["--round", "1"]) == 0
     files = _files(tmp_page)
     assert len(files) == 2
     saved = [json.loads(f.read_text(encoding="utf-8")) for f in files]
@@ -155,14 +155,14 @@ def test_db_export_pages_combined_and_bad_lines(tmp_page, tmp_path, capsys):
     extra = json.dumps({"id": "ghost~b7e1c0a4", "data": {"choice": "approve", "by": "王老師",
                                                          "respondent_id": "b7e1c0a4f2d94e3a"}})
     b.write_text("\n".join([lines[1], extra, ""]), encoding="utf-8")
-    assert _run(tmp_page, a, b) == 0
+    assert _run(tmp_page, a, b, extra=["--round", "1"]) == 0
     files = _files(tmp_page)
     assert len(files) == 1
     assert set(json.loads(files[0].read_text(encoding="utf-8"))["replies"]) == {"a-1", "c-1"}
     assert "ghost" in capsys.readouterr().out
     bad = tmp_path / "bad.jsonl"
     bad.write_text(lines[0] + "\n{not json\n", encoding="utf-8")
-    assert _run(tmp_page, bad) == 1
+    assert _run(tmp_page, bad, extra=["--round", "1"]) == 1
 
 
 def test_same_content_not_duplicated(tmp_page, tmp_path):
@@ -274,7 +274,7 @@ def test_oversize_db_export_rejected(tmp_page, tmp_path):
     line = (FIXTURES / "dblist_sample.jsonl").read_text(encoding="utf-8").splitlines()[0]
     p = tmp_path / "big.jsonl"
     p.write_text(line + "\n" + " " * (2 * 1024 * 1024), encoding="utf-8")
-    assert _run(tmp_page, p) == 1
+    assert _run(tmp_page, p, extra=["--round", "1"]) == 1
     assert _files(tmp_page) == []
 
 
@@ -289,7 +289,7 @@ def test_db_doc_without_tilde_and_name_fallback(tmp_page, tmp_path, capsys):
     ]
     p = tmp_path / "d.jsonl"
     p.write_text("\n".join(json.dumps(d, ensure_ascii=False) for d in docs), encoding="utf-8")
-    assert _run(tmp_page, p) == 0
+    assert _run(tmp_page, p, extra=["--round", "1"]) == 0
     assert "a-1：文件 id 沒有 ~" in capsys.readouterr().out
     files = _files(tmp_page)
     assert len(files) == 1 and files[0].name.startswith("r1-anon-artifact-")
@@ -306,7 +306,9 @@ def test_db_round_option(tmp_page, tmp_path):
     fx = FIXTURES / "dblist_sample.jsonl"
     assert _run(tmp_page, fx, extra=["--round", "1"]) == 0
     assert len(_files(tmp_page, 1)) == 2 and _files(tmp_page, 2) == []
-    assert _run(tmp_page, fx) == 0
+    assert _run(tmp_page, fx) == 1  # db 匯出一定要指定輪次
+    assert _files(tmp_page, 2) == []
+    assert _run(tmp_page, fx, extra=["--round", "2"]) == 0
     assert len(_files(tmp_page, 2)) == 2
     assert _run(tmp_page, fx, extra=["--round", "9"]) == 1
 
@@ -325,7 +327,7 @@ def test_deeply_nested_json_rejected(tmp_page, tmp_path):
     assert _run(tmp_page, p) == 1
     q = tmp_path / "deep.jsonl"
     q.write_text('{"id":"a~b","data":' + "[" * 100000 + "\n", encoding="utf-8")
-    assert _run(tmp_page, q) == 1
+    assert _run(tmp_page, q, extra=["--round", "1"]) == 1
 
 
 def test_tmp_removed_when_write_fails(tmp_page, monkeypatch):
@@ -347,7 +349,7 @@ def test_store_oserror_is_reported_not_traceback(tmp_page, tmp_path, monkeypatch
         raise OSError("disk")
 
     monkeypatch.setattr(rp_replies.os, "replace", boom)
-    assert _run(tmp_page, FIXTURES / "dblist_sample.jsonl") == 1
+    assert _run(tmp_page, FIXTURES / "dblist_sample.jsonl", extra=["--round", "1"]) == 1
     assert "拒絕" in capsys.readouterr().err
     assert _run(tmp_page, _write(tmp_path, _reply())) == 1
 
@@ -359,19 +361,20 @@ def test_size_check_direct_with_valid_json():
         parse_reply_file(ok + b" " * (2 * 1024 * 1024))
     line = (FIXTURES / "dblist_sample.jsonl").read_bytes()
     with pytest.raises(ReplyError, match="MB"):
-        rp_replies.parse_db_export(line + b" " * (2 * 1024 * 1024), "demo-check", 1)
+        rp_replies.db_lines(line + b" " * (2 * 1024 * 1024))
 
 
 def test_db_grouping_skips_unknown_ids_directly():
     raw = (FIXTURES / "dblist_sample.jsonl").read_bytes() + (
         b'{"id":"ghost~b7e1c0a4","data":{"choice":"approve","by":"x","respondent_id":"b7e1c0a4f2d94e3a"}}\n')
     skipped = []
-    out = rp_replies.parse_db_export(raw, "demo-check", 1, {"a-1", "c-1"}, skipped)
+    out = rp_replies.group_db_docs(rp_replies.db_lines(raw), "demo-check", 1, {"a-1", "c-1"}, skipped)
     assert all("ghost" not in r["replies"] for r in out)
     assert any("ghost" in s for s in skipped)
 
 
-def test_contentless_replies_dropped_with_reason():
+def test_contentless_replies_kept_as_tombstones():
+    """清除後留下的空白回覆（清除紀錄）保留下來，讓合併時同一人較舊的回覆不會復活；不列為略過。"""
     snap = {"page": {"id": "demo-check", "round": 1}, "items": [
         {"id": "a-1", "type": "approve"},
         {"id": "s-1", "type": "supply", "asks": [{"id": "img", "kind": "links"}, {"id": "credit", "kind": "text"}]},
@@ -382,9 +385,40 @@ def test_contentless_replies_dropped_with_reason():
         "s-1": dict(e, answers={"img": [], "credit": " "}),
     })
     clean, skipped = rp_replies.validate_reply(reply, snap)
-    assert clean["replies"] == {}
-    assert any("a-1" in s and "空白" in s for s in skipped)
-    assert any("s-1" in s and "空白" in s for s in skipped)
+    assert set(clean["replies"]) == {"a-1", "s-1"}
+    assert all(rp_replies.is_tombstone(r) for r in clean["replies"].values())
+    assert skipped == []
     kept, _ = rp_replies.validate_reply(
         _reply(replies={"s-1": dict(e, answers={"credit": "自拍"})}), snap)
-    assert "s-1" in kept["replies"]
+    assert not rp_replies.is_tombstone(kept["replies"]["s-1"])
+
+
+def test_reply_emptied_by_cleaning_is_skipped_not_tombstone():
+    """內容全被清掉（例如只有非 https 連結）的回覆不能當成清除紀錄。"""
+    snap = {"page": {"id": "demo-check", "round": 1}, "items": [
+        {"id": "s-1", "type": "supply", "asks": [{"id": "img", "kind": "links"}]},
+    ]}
+    e = {"choice": "", "note": "", "answers": {"img": ["http://x.example/a"]},
+         "hash": "a1b2c3d4e5f60718", "at": "2026-12-21T09:58:00Z", "bulk": False}
+    clean, skipped = rp_replies.validate_reply(_reply(replies={"s-1": e}), snap)
+    assert clean["replies"] == {}
+    assert any("s-1" in s for s in skipped)
+
+
+def test_readback_reports_tombstones_as_count_only(tmp_page, tmp_path, capsys):
+    build_page(tmp_page)
+    r = _reply()
+    r["replies"]["a-2"] = {"choice": "", "note": "", "answers": {}, "hash": "1" * 16,
+                           "at": "2026-12-21T09:00:00Z", "bulk": False}
+    assert _run(tmp_page, _write(tmp_path, r)) == 0
+    out = capsys.readouterr().out
+    assert "a-2" not in out and "空白回覆" not in out
+    assert "清除紀錄 1 項" in out
+    assert "a-2" in _saved(tmp_page)["replies"]
+
+
+def test_db_export_requires_round(tmp_page, capsys):
+    build_page(tmp_page)
+    assert _run(tmp_page, FIXTURES / "dblist_sample.jsonl") == 1
+    assert "--round" in capsys.readouterr().err
+    assert _files(tmp_page) == []

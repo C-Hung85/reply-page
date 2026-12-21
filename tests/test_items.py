@@ -199,3 +199,13 @@ def test_evidence_caption_group_title_types(items_basic, tmp_page, mutate):
 def test_valid_evidence_and_caption_pass(items_basic, tmp_page):
     errors, _ = validate_items(items_basic, tmp_page)
     assert errors == []
+
+
+@pytest.mark.parametrize("mutate, fragment", [
+    (lambda d: first(d, "choose")["options"].append({"id": "merge", "label": "另一個"}), "options"),
+    (lambda d: first(d, "supply")["asks"].append({"id": "img", "label": "另一個", "kind": "text"}), "asks"),
+])
+def test_duplicate_option_and_ask_ids_rejected(items_basic, tmp_page, mutate, fragment):
+    mutate(items_basic)
+    errors, _ = validate_items(items_basic, tmp_page)
+    assert any(fragment in e and "重複" in e for e in errors), errors
