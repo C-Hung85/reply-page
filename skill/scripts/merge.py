@@ -131,7 +131,14 @@ def merge_round(page_dir: Path, round_: int | None = None) -> dict:
         cur = per_item[iid]
         valid = [r for r in cur.values() if r["hash"] == h]
         stale = [r for r in cur.values() if r["hash"] != h]
-        choices = {r["choice"] for r in valid if r["choice"]} or {""}
+        def _eff(r, item=item):
+            if r["choice"]:
+                return r["choice"]
+            if item.get("type") == "supply" and any(_answer_filled({"kind": "links"}, v) or _answer_filled({}, v)
+                                                    for v in r["answers"].values()):
+                return "\0supplied"
+            return ""
+        choices = {_eff(r) for r in valid if _eff(r)} or {""}
         answers: dict = {}
         for r in sorted(valid, key=lambda r: r["at"]):
             for k, v in r["answers"].items():
@@ -143,6 +150,8 @@ def merge_round(page_dir: Path, round_: int | None = None) -> dict:
             status, choice = "disagree", None
         else:
             choice = next(iter(choices))
+            if choice == "\0supplied":
+                choice = ""
             status = _status_one_choice(item, choice, valid, answers)
 
         pending = [n for k, n in resp_keys.items() if k not in {normalize_name(r["by"]) for r in valid}]

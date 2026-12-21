@@ -64,7 +64,7 @@ def test_choose_and_supply_status(page):
     }, rid="rid-0002")
     items = merge.merge_round(page)["items"]
     assert items["c-1"]["status"] == "disagree"
-    assert items["s-1"]["status"] == "skipped"  # 補資料的 "" 不算獨立選擇（裁定 1）；回答仍保留在 answers
+    assert items["s-1"]["status"] == "disagree"
 
 
 def test_choose_supply_single_person(page, tmp_path):
@@ -266,3 +266,23 @@ def test_markdown_injection_names_do_not_create_headings(page):
     md = merge.render_markdown(d, load_snapshot(page, 1))
     assert not any(l.startswith(("## 偽造", "### 假項目")) for l in md.splitlines())
     assert "偽造" in md
+
+
+def test_supply_answers_vs_skip_disagree_and_comment_vs_skip(page):
+    ans = {"img": ["https://example.com/a.png"], "credit": "自拍"}
+    _put(page, "甲", {"s-1": _entry(page, "s-1", "", answers=ans)}, rid="rid-0001")
+    _put(page, "乙", {"s-1": _entry(page, "s-1", "skip")}, rid="rid-0002")
+    assert _status(page, "s-1") == "disagree"
+
+
+def test_supply_two_supplying_people(page):
+    ans = {"img": ["https://example.com/a.png"], "credit": "自拍"}
+    _put(page, "甲", {"s-1": _entry(page, "s-1", "", answers=ans)}, rid="rid-0001")
+    _put(page, "乙", {"s-1": _entry(page, "s-1", "", answers={"credit": "x"})}, rid="rid-0002")
+    assert _status(page, "s-1") == "supplied"
+
+
+def test_supply_comment_only_vs_skip_is_skipped(page):
+    _put(page, "甲", {"s-1": _entry(page, "s-1", "", note="先留言")}, rid="rid-0001")
+    _put(page, "乙", {"s-1": _entry(page, "s-1", "skip")}, rid="rid-0002")
+    assert _status(page, "s-1") == "skipped"
