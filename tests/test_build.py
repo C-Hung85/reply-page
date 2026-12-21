@@ -108,3 +108,47 @@ def test_cli_exit_codes(tmp_page):
     bad = subprocess.run(cmd, cwd=ROOT, capture_output=True, text=True, encoding="utf-8")
     assert bad.returncode == 1
     assert "question" in bad.stderr
+
+
+def test_identical_rebuild_leaves_snapshot_html_untouched(tmp_page, monkeypatch, tmp_path):
+    import build
+    build_page(tmp_page)
+    snap = (tmp_page / "rounds/r1/review.html").read_bytes()
+    tpl = tmp_path / "t.html"
+    tpl.write_text(build.TEMPLATE.read_text(encoding="utf-8") + "<!-- changed -->", encoding="utf-8")
+    monkeypatch.setattr(build, "TEMPLATE", tpl)
+    build_page(tmp_page)
+    assert (tmp_page / "rounds/r1/review.html").read_bytes() == snap
+    assert b"<!-- changed -->" in (tmp_page / "review.html").read_bytes()
+
+
+def test_changed_local_image_requires_new_round(tmp_page):
+    build_page(tmp_page)
+    (tmp_page / "img.png").write_bytes(b"different image bytes")
+    with pytest.raises(BuildError) as ei:
+        build_page(tmp_page)
+    assert any("round" in e for e in ei.value.errors)
+
+
+def test_missing_snapshot_html_is_error(tmp_page):
+    build_page(tmp_page)
+    (tmp_page / "rounds/r1/review.html").unlink()
+    with pytest.raises(BuildError):
+        build_page(tmp_page)
+
+
+def test_no_privacy_warning_for_https_images(tmp_page):
+    edit_items(tmp_page, lambda d: [it.update(images=[{"src": "https://example.com/a.png"}])
+                                    for it in d["items"] if "images" in it])
+    r = build_page(tmp_page)
+    assert not any("隱私" in w for w in r.warnings)
+
+
+def test_path_escape_image_rejected_writes_nothing(tmp_page):
+    (tmp_page.parent / "x.png").write_bytes(b"x")
+    edit_items(tmp_page, lambda d: [it.update(images=[{"src": "../x.png"}])
+                                    for it in d["items"] if "images" in it])
+    with pytest.raises(BuildError):
+        build_page(tmp_page)
+    assert not (tmp_page / "review.html").exists()
+    assert not (tmp_page / "rounds").exists()
