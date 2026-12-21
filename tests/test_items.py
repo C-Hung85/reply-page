@@ -1,0 +1,103 @@
+import copy
+import re
+
+import pytest
+
+from rp_items import (
+    allowed_choice,
+    is_https,
+    item_hash,
+    normalize_name,
+    validate_items,
+)
+
+
+def first(d, type_):
+    return next(i for i in d["items"] if i["type"] == type_)
+
+
+def test_valid_fixture_has_no_errors(items_basic, tmp_page):
+    errors, warnings = validate_items(items_basic, tmp_page)
+    assert errors == []
+    assert warnings == []
+
+
+@pytest.mark.parametrize("mutate, fragment", [
+    (lambda d: d["items"].append(dict(d["items"][0])), "重複"),
+    (lambda d: d["items"][0].update(id="題目一"), "ASCII"),
+    (lambda d: d["items"][0].pop("question"), "question"),
+    (lambda d: d["items"][0].pop("where"), "where"),
+    (lambda d: d.update(format="reply-page/2"), "format"),
+    (lambda d: first(d, "approve").pop("after"), "after"),
+    (lambda d: first(d, "choose").update(options=[]), "options"),
+    (lambda d: first(d, "supply").update(asks=[]), "asks"),
+    (lambda d: first(d, "choose").update(recommend={"choice": "opt:nope", "why": "x"}), "recommend"),
+    (lambda d: d["items"][0].update(group="nope"), "group"),
+    (lambda d: d["items"][0].update(images=[{"src": "http://x/a.png", "caption": ""}]), "images"),
+    (lambda d: d["items"][0].update(images=[{"src": "missing.png", "caption": ""}]), "images"),
+])
+def test_invalid_items_report_errors(items_basic, tmp_page, mutate, fragment):
+    mutate(items_basic)
+    errors, _ = validate_items(items_basic, tmp_page)
+    assert any(fragment in e for e in errors), errors
+
+
+def test_jargon_warnings(items_basic, tmp_page):
+    items_basic["items"][0]["question"] = "請看 decks/05/parts/P0.json 的 P1-C04"
+    items_basic["page"]["intro"] = "內容來自 old_outline"
+    errors, warnings = validate_items(items_basic, tmp_page, jargon=["old_outline"])
+    assert errors == []
+    assert len(warnings) >= 3
+    assert any("decks/05/parts/P0.json" in w for w in warnings)
+    assert any("P1-C04" in w for w in warnings)
+    assert any("old_outline" in w for w in warnings)
+
+
+def test_hash_is_stable_and_16_hex(items_basic, tmp_page):
+    h = item_hash(items_basic["items"][0], tmp_page)
+    assert re.fullmatch(r"[0-9a-f]{16}", h)
+    assert h == item_hash(copy.deepcopy(items_basic["items"][0]), tmp_page)
+
+
+@pytest.mark.parametrize("field, value, changes", [
+    ("type", "choose", True), ("question", "x", True), ("before", "x", True),
+    ("evidence", [{"text": "y", "url": "https://a", "read": "摘要"}], True),
+    ("where", "第 99 頁", False), ("recommend", {"choice": "keep", "why": "z"}, False),
+    ("handled", "x", False), ("no_bulk", False, False), ("refs", ["a"], False), ("group", "G2", False),
+])
+def test_hash_fields(items_basic, tmp_page, field, value, changes):
+    item = items_basic["items"][0]
+    base = item_hash(item, tmp_page)
+    changed = copy.deepcopy(item)
+    changed[field] = value
+    assert (item_hash(changed, tmp_page) != base) is changes
+
+
+def test_hash_follows_local_image_content(items_basic, tmp_page):
+    item = next(i for i in items_basic["items"] if i.get("images"))
+    assert item["images"][0]["src"] == "img.png"
+    before = item_hash(item, tmp_page)
+    (tmp_page / "img.png").write_bytes(b"different bytes")
+    assert item_hash(item, tmp_page) != before
+
+
+def test_normalize_name():
+    assert normalize_name("  ＡＢＣ　 老師 ") == normalize_name("abc 老師")
+
+
+def test_is_https():
+    assert is_https("HTTPS://a.b") and not is_https("javascript:alert(1)") and not is_https("http://a")
+
+
+def test_allowed_choice(items_basic):
+    a = first(items_basic, "approve")
+    for c in ("approve", "keep", "verify", ""):
+        assert allowed_choice(a, c)
+    for c in ("opt:x", "skip"):
+        assert not allowed_choice(a, c)
+    c_item = first(items_basic, "choose")
+    assert allowed_choice(c_item, "opt:merge") and allowed_choice(c_item, "none")
+    assert not allowed_choice(c_item, "opt:nope")
+    s = first(items_basic, "supply")
+    assert allowed_choice(s, "skip") and allowed_choice(s, "discuss")
+    assert not allowed_choice(s, "approve")

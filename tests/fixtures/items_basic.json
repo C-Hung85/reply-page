@@ -1,0 +1,68 @@
+{
+  "format": "reply-page/1",
+  "page": {
+    "id": "demo-check",
+    "title": "示範課程：講者確認",
+    "intro": "請逐項看過，選一個答案；不確定就選「查證後再說」。",
+    "round": 1,
+    "decider": "王老師",
+    "contact": "填完請回對話說「處理結果」，或把匯出檔傳回給我"
+  },
+  "groups": [
+    { "id": "G1", "title": "第一部分" },
+    { "id": "G2", "title": "第二部分" }
+  ],
+  "items": [
+    {
+      "id": "a-1",
+      "type": "approve",
+      "group": "G1",
+      "where": "第 12 頁「視神經受壓」",
+      "question": "這句改寫可以嗎？",
+      "before": "視神經受壓會造成視力下降。",
+      "after": "視神經受壓可能造成視力下降與色覺異常。",
+      "effect": { "approve": "下次產生投影片會換成新句", "keep": "維持原句" },
+      "evidence": [
+        { "text": "Fernandes 2025", "url": "https://doi.org/10.1000/example", "read": "全文" }
+      ],
+      "recommend": { "choice": "approve", "why": "原句漏掉色覺異常" },
+      "refs": ["parts/P0.json:pages[11].bullets[2]"]
+    },
+    {
+      "id": "c-1",
+      "type": "choose",
+      "group": "G1",
+      "where": "第 20 頁",
+      "question": "這一頁要怎麼處理？",
+      "options": [
+        { "id": "merge", "label": "併入前一頁", "effect": "少一頁" },
+        { "id": "split", "label": "拆成兩頁", "effect": "多一頁" }
+      ],
+      "recommend": { "choice": "opt:merge", "why": "內容很少" },
+      "no_bulk": true
+    },
+    {
+      "id": "s-1",
+      "type": "supply",
+      "group": "G2",
+      "where": "第 31 頁",
+      "question": "這頁缺一張圖，請提供。",
+      "asks": [
+        { "id": "img", "label": "圖片連結（一行一個）", "kind": "links", "required": true },
+        { "id": "credit", "label": "圖片出處或授權說明", "kind": "text", "required": true }
+      ],
+      "images": [{ "src": "img.png", "caption": "目前的示意圖" }],
+      "effect": { "skip": "這頁維持沒有圖" }
+    },
+    {
+      "id": "a-2",
+      "type": "approve",
+      "group": "G2",
+      "where": "第 40 頁",
+      "question": "這個數字可以放上去嗎？",
+      "before": "約三成患者會復發。",
+      "after": "約 28% 患者會復發。",
+      "handled": "上一輪已改成較保守的說法"
+    }
+  ]
+}

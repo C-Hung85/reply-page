@@ -1,0 +1,163 @@
+"""出題資料（items.json）的載入、驗證、指紋與名稱正規化。只用標準函式庫。"""
+import hashlib
+import json
+import re
+import unicodedata
+from pathlib import Path
+
+FORMAT = "reply-page/1"
+
+TYPE_CHOICES = {
+    "approve": {"approve", "keep"},
+    "choose": {"none"},
+    "supply": {"skip"},
+}
+COMMON_CHOICES = {"verify", "unclear", "discuss", ""}
+
+_ID_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]*$")
+_PATH_RE = re.compile(r"[\w.\-]*[/\\][\w.\-/\\]*\.[A-Za-z0-9]+")
+_CODE_RE = re.compile(r"\b[A-Z]\d+-[A-Z]\d+\b")
+_HASH_FIELDS = ("type", "question", "before", "after", "options", "asks", "effect", "evidence")
+
+
+def load_items(path: Path) -> dict:
+    return json.loads(Path(path).read_text(encoding="utf-8"))
+
+
+def is_https(url: str) -> bool:
+    return isinstance(url, str) and url[:8].lower() == "https://"
+
+
+def normalize_name(name: str) -> str:
+    s = unicodedata.normalize("NFKC", name).strip()
+    return re.sub(r"\s+", " ", s).casefold()
+
+
+def _is_local_src(src: str) -> bool:
+    return "://" not in src and not src.lower().startswith(("data:", "javascript:"))
+
+
+def _file_sha256(path: Path) -> str:
+    return hashlib.sha256(path.read_bytes()).hexdigest()
+
+
+def item_hash(item: dict, base_dir: Path) -> str:
+    payload = {k: item[k] for k in _HASH_FIELDS if k in item}
+    if "images" in item:
+        images = []
+        for img in item["images"]:
+            src = img.get("src", "")
+            if _is_local_src(src) and (Path(base_dir) / src).is_file():
+                src = _file_sha256(Path(base_dir) / src)
+            images.append({"src": src, "caption": img.get("caption", "")})
+        payload["images"] = images
+    text = json.dumps(payload, sort_keys=True, ensure_ascii=False, separators=(",", ":"))
+    return hashlib.sha256(text.encode("utf-8")).hexdigest()[:16]
+
+
+def allowed_choice(item: dict, choice: str) -> bool:
+    if choice in COMMON_CHOICES:
+        return True
+    t = item.get("type")
+    if choice in TYPE_CHOICES.get(t, set()):
+        return True
+    if t == "choose" and choice.startswith("opt:"):
+        return choice[4:] in {o.get("id") for o in item.get("options", [])}
+    return False
+
+
+def _jargon_hits(text, extra):
+    hits = [m.group(0) for m in _PATH_RE.finditer(text)]
+    hits += _CODE_RE.findall(text)
+    hits += [w for w in extra if w and w in text]
+    return hits
+
+
+def validate_items(data: dict, base_dir: Path, jargon: list[str] = ()) -> tuple[list[str], list[str]]:
+    errors: list[str] = []
+    warnings: list[str] = []
+    base_dir = Path(base_dir)
+
+    if data.get("format") != FORMAT:
+        errors.append(f"format 必須是 {FORMAT}，目前是 {data.get('format')!r}")
+    page = data.get("page")
+    if not isinstance(page, dict):
+        errors.append("缺少 page 區塊")
+        page = {}
+    for key in ("id", "title", "round"):
+        if key not in page:
+            errors.append(f"page 缺少 {key}")
+
+    group_ids = {g.get("id") for g in data.get("groups", [])}
+    seen: set[str] = set()
+
+    scan = [("page.title", page.get("title")), ("page.intro", page.get("intro"))]
+
+    for idx, item in enumerate(data.get("items", [])):
+        iid = item.get("id")
+        label = iid if isinstance(iid, str) and iid else f"第 {idx + 1} 項"
+        if not isinstance(iid, str) or not _ID_RE.match(iid):
+            errors.append(f"{label}：id 只能用 ASCII 字母、數字、._-")
+        elif iid in seen:
+            errors.append(f"{label}：id 重複")
+        else:
+            seen.add(iid)
+
+        t = item.get("type")
+        if t not in TYPE_CHOICES:
+            errors.append(f"{label}：type 必須是 approve、choose 或 supply")
+        for key in ("question", "where"):
+            if not item.get(key):
+                errors.append(f"{label}：缺少 {key}")
+        if item.get("group") is not None and item["group"] not in group_ids:
+            errors.append(f"{label}：group {item['group']!r} 不存在於 groups")
+
+        if t == "approve":
+            for key in ("before", "after"):
+                if not item.get(key):
+                    errors.append(f"{label}：approve 項缺少 {key}")
+        elif t == "choose":
+            opts = item.get("options")
+            if not opts:
+                errors.append(f"{label}：choose 項需要至少一個 options")
+            else:
+                for o in opts:
+                    if not o.get("id") or not o.get("label"):
+                        errors.append(f"{label}：options 每項需有 id 與 label")
+        elif t == "supply":
+            asks = item.get("asks")
+            if not asks:
+                errors.append(f"{label}：supply 項需要至少一個 asks")
+            else:
+                for a in asks:
+                    if not a.get("id") or not a.get("label") or a.get("kind") not in ("text", "links"):
+                        errors.append(f"{label}：asks 每項需有 id、label，kind 為 text 或 links")
+
+        rec = item.get("recommend")
+        if rec is not None and not allowed_choice(item, rec.get("choice", "")):
+            errors.append(f"{label}：recommend 的 choice {rec.get('choice')!r} 不是此項允許的選項")
+
+        for img in item.get("images", []):
+            src = img.get("src", "")
+            if is_https(src):
+                continue
+            if not _is_local_src(src):
+                errors.append(f"{label}：images 的 src 只接受 https:// 或本機檔案：{src}")
+            elif not (base_dir / src).is_file():
+                errors.append(f"{label}：images 的本機檔案不存在：{src}")
+
+        for key in ("question", "where"):
+            scan.append((f"{label}.{key}", item.get(key)))
+        eff = item.get("effect")
+        if isinstance(eff, dict):
+            for k, v in eff.items():
+                scan.append((f"{label}.effect.{k}", v))
+        elif isinstance(eff, str):
+            scan.append((f"{label}.effect", eff))
+
+    for where, text in scan:
+        if isinstance(text, str):
+            for hit in _jargon_hits(text, jargon):
+                warnings.append(f"{where} 含內部術語：{hit}")
+
+    return errors, warnings

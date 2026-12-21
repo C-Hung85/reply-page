@@ -1,0 +1,12 @@
+[project]
+name = "reply-page-dev"
+version = "0.0.0"
+requires-python = ">=3.11"
+dependencies = []
+
+[dependency-groups]
+dev = ["pytest", "playwright"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+markers = ["page: browser tests (Playwright + Edge)"]
