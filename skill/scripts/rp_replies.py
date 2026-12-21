@@ -159,6 +159,12 @@ def _clean_answers(item: dict, answers, label: str, skipped: list[str]) -> dict:
     return out
 
 
+def _has_content(choice: str, note: str, answers: dict) -> bool:
+    if choice or note.strip():
+        return True
+    return any((v if isinstance(v, list) else str(v).strip()) for v in answers.values())
+
+
 def validate_reply(reply: dict, snapshot: dict) -> tuple[dict, list[str]]:
     page = snapshot.get("page", {}) if isinstance(snapshot, dict) else {}
     if reply.get("page") != page.get("id"):
@@ -201,6 +207,9 @@ def validate_reply(reply: dict, snapshot: dict) -> tuple[dict, list[str]]:
         h, at, bulk = e.get("hash", ""), e.get("at", ""), e.get("bulk", False)
         if not isinstance(h, str) or not re.fullmatch(r"[0-9a-f]{16}", h):
             skipped.append(f"{iid}：hash 不是 16 位小寫十六進位，已略過")
+            continue
+        if not _has_content(choice, note, answers):
+            skipped.append(f"{iid}：空白回覆（沒有選項、備註或答案），已略過")
             continue
         clean[iid] = {
             "choice": choice, "note": note, "answers": answers,

@@ -369,3 +369,22 @@ def test_db_grouping_skips_unknown_ids_directly():
     out = rp_replies.parse_db_export(raw, "demo-check", 1, {"a-1", "c-1"}, skipped)
     assert all("ghost" not in r["replies"] for r in out)
     assert any("ghost" in s for s in skipped)
+
+
+def test_contentless_replies_dropped_with_reason():
+    snap = {"page": {"id": "demo-check", "round": 1}, "items": [
+        {"id": "a-1", "type": "approve"},
+        {"id": "s-1", "type": "supply", "asks": [{"id": "img", "kind": "links"}, {"id": "credit", "kind": "text"}]},
+    ]}
+    e = {"choice": "", "note": "  ", "hash": "a1b2c3d4e5f60718", "at": "2026-12-21T09:58:00Z", "bulk": False}
+    reply = _reply(replies={
+        "a-1": dict(e, answers={}),
+        "s-1": dict(e, answers={"img": [], "credit": " "}),
+    })
+    clean, skipped = rp_replies.validate_reply(reply, snap)
+    assert clean["replies"] == {}
+    assert any("a-1" in s and "空白" in s for s in skipped)
+    assert any("s-1" in s and "空白" in s for s in skipped)
+    kept, _ = rp_replies.validate_reply(
+        _reply(replies={"s-1": dict(e, answers={"credit": "自拍"})}), snap)
+    assert "s-1" in kept["replies"]

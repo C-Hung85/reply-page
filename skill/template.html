@@ -257,7 +257,7 @@ summary { cursor: pointer; min-height: 32px; padding: 4px 0; }
   var acked = {};         // 項目 id -> 雲端已確認的 at
   function isUnsynced(id) {
     var r = RP.state[id];
-    return !!remote && hasContent(r) && acked[id] !== (r.at || "");
+    return !!remote && !!r && acked[id] !== (r.at || "");
   }
 
   function replyOf(id) { return RP.state[id]; }
@@ -279,9 +279,9 @@ summary { cursor: pointer; min-height: 32px; padding: 4px 0; }
   }
   function stateOf(id) {
     var r = replyOf(id);
-    if (!r) return "open";
+    if (!r || !hasContent(r)) return "open";
     if (isStale(id)) return "stale";
-    return hasContent(r) ? "answered" : "open";
+    return "answered";
   }
   // 唯一寫入點：之後的儲存層接在這裡
   RP.setReply = function (id, patch) {
@@ -601,6 +601,7 @@ summary { cursor: pointer; min-height: 32px; padding: 4px 0; }
       saveIdentity();
       renderIdentity();
       if (remote) remote.reclassify();
+      updateStatus();
     }
     btn.addEventListener("click", commit);
     input.addEventListener("keydown", function (e) { if (e.key === "Enter") commit(); });
@@ -673,7 +674,8 @@ summary { cursor: pointer; min-height: 32px; padding: 4px 0; }
 
   // ===== 10. 儲存 =====
   // Store 介面：{ kind: "artifact"|"server"|"local", loadAll(): Promise<{id: Reply}>,
-  //   put(id, reply): Promise<void>, remove(id): Promise<void>, subscribe(cb): void,
+  //   put(id, reply): Promise<void>, subscribe(cb): void,
+  // 清除回覆不刪除：put 一筆空白回覆（含 at），讓較舊的回覆不會在同步時復活。
   //   probe?(): boolean }
   // probe 是選用的：有才呼叫，回傳 false 表示這個儲存方式現在不能寫（頁首顯示無法暫存警告）。
   // ArtifactStore（Artifact 資料庫）以同一介面加入；ServerStore（本地 server）第一版不實作，
@@ -715,13 +717,6 @@ summary { cursor: pointer; min-height: 32px; padding: 4px 0; }
           var cur = readCur();
           if (cur[id] && atOf(cur[id]) > atOf(r)) return Promise.resolve();
           cur[id] = r; write(cur); return Promise.resolve();
-        } catch (e) { return Promise.reject(e); }
-      },
-      remove: function (id, at) {
-        try {
-          var cur = readCur();
-          if (cur[id] && atOf(cur[id]) > (at || "")) return Promise.resolve();
-          delete cur[id]; write(cur); return Promise.resolve();
         } catch (e) { return Promise.reject(e); }
       },
       subscribe: function () { /* 瀏覽器暫存沒有外部變動來源 */ }
@@ -774,7 +769,7 @@ summary { cursor: pointer; min-height: 32px; padding: 4px 0; }
   // ident() 回傳 { code, by, rid }；code 為空字串代表現在還不能寫雲端（沒有 user id 也沒有姓名）
   function ArtifactStore(db, ident) {
     var col = "r" + data.page.round;
-    var queues = {}, known = {}, last = null, listener = null, firstWaiters = [];
+    var queues = {}, last = null, listener = null, firstWaiters = [];
     function splitId(docId) {
       for (var i = docId.lastIndexOf("~"); i > 0; i = docId.lastIndexOf("~", i - 1)) {
         var item = docId.slice(0, i);
@@ -792,13 +787,11 @@ summary { cursor: pointer; min-height: 32px; padding: 4px 0; }
         reps[sp.item] = raw;
         var res = checkReplyFile({ format: "reply-page/1", page: data.page.id, round: data.page.round, replies: reps });
         var rep = res.replies && res.replies[sp.item];
-        if (!rep || !hasContent(rep)) return;
+        if (!rep) return;
         if (code && sp.code === code) own[sp.item] = rep;
-        else if (rep.hash === itemById[sp.item].hash) others[sp.item] = (others[sp.item] || 0) + 1;
+        else if (hasContent(rep) && rep.hash === itemById[sp.item].hash) others[sp.item] = (others[sp.item] || 0) + 1;
       });
-      known = {};
-      Object.keys(own).forEach(function (id) { known[id] = true; });
-      return { own: own, others: others, trusted: !last.fromCache };
+      return { own: own, others: others, trusted: !last.fromCache, pending: last.pending };
     }
     function deliver() { if (listener && last) listener(classify()); }
     // 每份文件一次只有一個寫入在進行；進行中又來新的，只留最新的一個
@@ -814,7 +807,7 @@ summary { cursor: pointer; min-height: 32px; padding: 4px 0; }
       e.op = null; e.waiters = []; e.busy = true;
       try {
         var ref = db.doc(col + "/" + id + "~" + op.code);
-        p = op.del ? ref.delete() : ref.set(op.body);
+        p = ref.set(op.body);
       } catch (err) { p = Promise.reject(err); }
       Promise.resolve(p).then(function () {
         e.busy = false; ws.forEach(function (w) { w.res(); }); pump(id);
@@ -823,7 +816,8 @@ summary { cursor: pointer; min-height: 32px; padding: 4px 0; }
       });
     }
     db.collection(col).onSnapshot(function (snap) {
-      last = { docs: Array.prototype.slice.call(snap.docs), fromCache: !!(snap.metadata && snap.metadata.fromCache) };
+      var md = snap.metadata || {};
+      last = { docs: Array.prototype.slice.call(snap.docs), fromCache: !!md.fromCache, pending: !!md.hasPendingWrites };
       var first = firstWaiters.splice(0);
       if (first.length) { var own = classify().own; first.forEach(function (w) { w(own); }); }
       deliver();
@@ -843,19 +837,11 @@ summary { cursor: pointer; min-height: 32px; padding: 4px 0; }
           choice: r.choice, note: r.note, answers: JSON.parse(JSON.stringify(r.answers || {})),
           hash: r.hash, at: r.at || "", bulk: !!r.bulk, by: who.by, respondent_id: who.rid
         };
-        known[id] = true;
         return enqueue(id, { code: who.code, body: body });
-      },
-      remove: function (id) {
-        var who = ident();
-        if (!who.code) return Promise.reject(new Error("no code"));
-        known[id] = false;
-        return enqueue(id, { code: who.code, del: true });
       },
       subscribe: function (cb) { listener = cb; deliver(); },
       reclassify: function () { deliver(); },
-      busy: function (id) { var e = queues[id]; return !!e && (e.busy || !!e.op); },
-      has: function (id) { return !!known[id] || this.busy(id); }
+      busy: function (id) { var e = queues[id]; return !!e && (e.busy || !!e.op); }
     };
   }
   // 選擇儲存方式的唯一入口：本機暫存一定有（備援）；雲端連上後才加上。
@@ -879,14 +865,16 @@ summary { cursor: pointer; min-height: 32px; padding: 4px 0; }
     });
   }
 
-  var store = null, dirty = false, exportedAt = "", storageBroken = false, cloudTrusted = false;
+  var store = null, dirty = false, exportedAt = "", storageBroken = false, cloudError = false;
   function cloudNote(t) {
     var n = document.getElementById("rp-cloud-note");
     n.hidden = !t;
     n.textContent = t || "";
   }
+  // 已連上雲端、沒有讀取錯誤，而且已經知道要寫到哪一份文件（有 user id 或姓名）才算存在雲端
+  function cloudActive() { return !!remote && !cloudError && remote.ready(); }
   function updateStatus() {
-    document.getElementById("rp-status").textContent = remote ? STR.storageCloud
+    document.getElementById("rp-status").textContent = cloudActive() ? STR.storageCloud
       : !dirty && exportedAt ? STR.storageExported(new Date(exportedAt).toLocaleString()) : STR.storageUnexported;
     var w = document.getElementById("rp-warn");
     w.hidden = !storageBroken;
@@ -901,19 +889,16 @@ summary { cursor: pointer; min-height: 32px; padding: 4px 0; }
   function pushCloud(id) {
     var r = RP.state[id];
     if (!remote || !r || !remote.ready()) return;
-    if (hasContent(r)) {
-      var at = r.at || "";
-      if (acked[id] === at) return;
-      remote.put(id, r).then(function () { acked[id] = at; updateCard(id); }, function () { /* 保持「未同步」 */ });
-    } else if (remote.has(id)) {
-      remote.remove(id).catch(function () { /* 下次同步時再處理 */ });
-    }
+    var at = r.at || "";
+    if (acked[id] === at) return;
+    remote.put(id, r).then(function () { acked[id] = at; updateCard(id); }, function () { /* 保持「未同步」 */ });
   }
   // 只寫入，不動「尚未匯出」狀態
   function write(id) {
     var r = RP.state[id];
-    var p = hasContent(r) ? store.put(id, r) : store.remove(id, r && r.at);
-    p.catch(storeFailed);
+    // 清除的回覆存成空白回覆（不刪除），讓較舊的回覆不會復活
+    if (!hasContent(r)) r = RP.state[id] = { choice: "", note: "", answers: {}, hash: r.hash, at: r.at, bulk: false };
+    store.put(id, r).catch(storeFailed);
     pushCloud(id);
     updateCard(id);
     refreshShown();
@@ -1060,21 +1045,27 @@ summary { cursor: pointer; min-height: 32px; padding: 4px 0; }
   });
   // 雲端可能很晚才連上：先以本機資料運作，連上後再合併
   function onCloud(s) {
-    if (s.error) { cloudNote(STR.cloudErr); return; }
+    if (s.error) { cloudError = true; cloudNote(STR.cloudErr); updateStatus(); return; }
+    if (cloudError) { cloudError = false; cloudNote(""); }
+    updateStatus();
     othersCount = s.others;
     Object.keys(s.own).forEach(function (id) {
       var c = s.own[id], l = RP.state[id];
       if (!l || atOf(c) > atOf(l)) {
-        RP.state[id] = c; acked[id] = atOf(c);
+        // 採用較新的雲端資料（來自快取也可以）
+        RP.state[id] = c;
+        if (s.trusted && !s.pending) acked[id] = atOf(c);
         store.put(id, c).catch(storeFailed);
+      } else if (!s.trusted) {
+        return;  // 快取快照不寫回雲端：伺服器上可能有更新的資料
       } else if (atOf(l) > atOf(c)) {
         if (!remote.busy(id)) { delete acked[id]; pushCloud(id); }
-      } else if (s.trusted) acked[id] = atOf(l);
+      } else if (!s.pending) acked[id] = atOf(l);
     });
-    // 雲端沒有、本機有：只有確定是從伺服器讀到的快照才補寫（快取或空的快照不代表雲端沒有）
+    // 雲端沒有、本機有（含空白回覆）：只有確定是從伺服器讀到的快照才補寫（快取或空的快照不代表雲端沒有）
     if (s.trusted) {
       items.forEach(function (it) {
-        if (!has(s.own, it.id) && hasContent(RP.state[it.id]) && !remote.busy(it.id)) {
+        if (!has(s.own, it.id) && RP.state[it.id] && !remote.busy(it.id)) {
           delete acked[it.id]; pushCloud(it.id);
         }
       });
