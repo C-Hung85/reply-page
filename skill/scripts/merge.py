@@ -71,7 +71,12 @@ def _status_one_choice(item: dict, choice: str, valid: list[dict], answers: dict
     # choice == ""
     if item.get("type") == "supply":
         required = [a for a in item.get("asks", []) if isinstance(a, dict) and a.get("required")]
-        ok = all(_answer_filled(a, answers.get(a.get("id"))) for a in required)
+        if required:
+            ok = all(_answer_filled(a, answers.get(a.get("id"))) for a in required)
+        else:
+            ask_by_id = {a.get("id"): a for a in item.get("asks", []) if isinstance(a, dict)}
+            ok = any(_answer_filled(ask_by_id.get(k, {}), v) for k, v in answers.items())
+            return "supplied" if ok else "commented"
         return "supplied" if ok else "partial"
     return "commented"
 
@@ -126,7 +131,7 @@ def merge_round(page_dir: Path, round_: int | None = None) -> dict:
         cur = per_item[iid]
         valid = [r for r in cur.values() if r["hash"] == h]
         stale = [r for r in cur.values() if r["hash"] != h]
-        choices = {r["choice"] for r in valid}
+        choices = {r["choice"] for r in valid if r["choice"]} or {""}
         answers: dict = {}
         for r in sorted(valid, key=lambda r: r["at"]):
             for k, v in r["answers"].items():
@@ -185,15 +190,15 @@ def _md_text(s: str) -> str:
 def render_markdown(decisions: dict, snapshot: dict) -> str:
     page = snapshot.get("page", {})
     items = [i for i in snapshot.get("items", []) if isinstance(i, dict) and i.get("id") in decisions["items"]]
-    lines = [f"# 決定紀錄：{_md_text(page.get('title', decisions.get('page', '')))}（第 {decisions['round']} 輪）", ""]
-    lines.append(f"合併時間：{decisions['merged_at']}　填寫者：{'、'.join(decisions['people']) or '（無）'}")
+    lines = [f"# 決定紀錄：{_md_text(page.get('title', decisions.get('page', '')))}（第 {int(decisions['round'])} 輪）", ""]
+    lines.append(f"合併時間：{_md_text(decisions['merged_at'])}　填寫者：{'、'.join(_md_text(n) for n in decisions['people']) or '（無）'}")
     if page.get("decider"):
         lines.append(f"意見不一致時由 {_md_text(page['decider'])} 決定。")
     lines += ["", "## 統計", ""]
     for st, n in sorted(decisions["counts"].items(), key=lambda kv: -kv[1]):
         lines.append(f"- {STATUS_LABEL.get(st, st)}（{st}）：{n}")
     if decisions["missing_people"]:
-        lines.append(f"- 名單上沒交回覆的人：{'、'.join(decisions['missing_people'])}")
+        lines.append(f"- 名單上沒交回覆的人：{'、'.join(_md_text(n) for n in decisions['missing_people'])}")
 
     groups = [g for g in snapshot.get("groups", []) if isinstance(g, dict)]
     sections = [(g.get("id"), g.get("title", "")) for g in groups] + [(None, "未分組")]
@@ -206,29 +211,29 @@ def render_markdown(decisions: dict, snapshot: dict) -> str:
         for i in rows:
             d = decisions["items"][i["id"]]
             st = d["status"]
-            lines.append(f"### {i['id']}　{_md_text(i.get('where', ''))}　→ {STATUS_LABEL.get(st, st)}（{st}）")
+            lines.append(f"### {_md_text(i['id'])}　{_md_text(i.get('where', ''))}　→ {STATUS_LABEL.get(st, st)}（{st}）")
             lines.append(f"問題：{_md_text(i.get('question', ''))}")
             for r in d["replies"]:
                 bulk = "　[批次]" if r["bulk"] else ""
                 note = f"　備註：{_md_text(r['note'])}" if r["note"].strip() else ""
-                ans = f"　回答：{json.dumps(r['answers'], ensure_ascii=False)}" if r["answers"] else ""
-                lines.append(f"- {_md_text(r['by'])}：{r['choice'] or '（只留言）'}{bulk}{note}{ans}")
+                ans = f"　回答：{_md_text(json.dumps(r['answers'], ensure_ascii=False))}" if r["answers"] else ""
+                lines.append(f"- {_md_text(r['by'])}：{_md_text(r['choice']) or '（只留言）'}{bulk}{note}{ans}")
             for r in d["stale_replies"]:
-                lines.append(f"- {_md_text(r['by'])}：{r['choice'] or '（只留言）'}　[過期，不計]")
+                lines.append(f"- {_md_text(r['by'])}：{_md_text(r['choice']) or '（只留言）'}　[過期，不計]")
             if d["pending"]:
-                lines.append(f"- 還沒填：{'、'.join(d['pending'])}")
+                lines.append(f"- 還沒填：{'、'.join(_md_text(n) for n in d['pending'])}")
             lines.append("")
 
     dup_rows = [(iid, r) for iid, d in decisions["items"].items() for r in d["duplicates"]]
     lines += ["## 重複回覆（已被同一人較新的回覆取代，原始檔仍保留）", ""]
-    lines += [f"- {iid}：{_md_text(r['by'])} {r['at']} {r['choice'] or '（只留言）'}（{r['file']}）"
+    lines += [f"- {_md_text(iid)}：{_md_text(r['by'])} {_md_text(r['at'])} {_md_text(r['choice']) or '（只留言）'}（{_md_text(r['file'])}）"
               for iid, r in dup_rows] or ["（無）"]
     lines += ["", "## 名單外填寫者", ""]
     lines += [f"- {_md_text(n)}" for n in decisions["unexpected_people"]] or ["（無）"]
     lines += ["", "## 需要核對的填寫者", ""]
-    lines += [f"- {_md_text(a['name'])}：同一姓名有多個填寫者代號（{'、'.join(a['respondent_ids'])}），"
+    lines += [f"- {_md_text(a['name'])}：同一姓名有多個填寫者代號（{'、'.join(_md_text(x) for x in a['respondent_ids'])}），"
               "可能是換電腦，也可能是同名的兩人" for a in decisions["ambiguous_people"]] or ["（無）"]
-    lines += ["", "全部填寫者姓名（請核對是否有人用了不同寫法）：" + ("、".join(decisions["people"]) or "（無）")]
+    lines += ["", "全部填寫者姓名（請核對是否有人用了不同寫法）：" + ("、".join(_md_text(n) for n in decisions["people"]) or "（無）")]
     if decisions["unreadable_files"]:
         lines += ["", "## 無法讀取的回覆檔", ""]
         lines += [f"- {_md_text(s)}" for s in decisions["unreadable_files"]]

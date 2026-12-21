@@ -64,7 +64,7 @@ def test_choose_and_supply_status(page):
     }, rid="rid-0002")
     items = merge.merge_round(page)["items"]
     assert items["c-1"]["status"] == "disagree"
-    assert items["s-1"]["status"] == "disagree"
+    assert items["s-1"]["status"] == "skipped"  # 補資料的 "" 不算獨立選擇（裁定 1）；回答仍保留在 answers
 
 
 def test_choose_supply_single_person(page, tmp_path):
@@ -186,3 +186,83 @@ def test_cli_no_snapshot_exit_1(tmp_path, capsys):
 def test_old_round_selectable(page):
     _put(page, "甲", {"a-1": _entry(page, "a-1", "approve")})
     assert merge.main([str(page), "--round", "1"]) == 0
+
+
+def test_comment_only_does_not_disagree(page):
+    _put(page, "甲", {"a-1": _entry(page, "a-1", "approve")}, rid="rid-0001")
+    _put(page, "乙", {"a-1": _entry(page, "a-1", "", "補充一句")}, rid="rid-0002")
+    assert _status(page) == "approved_with_note"
+
+
+def test_real_disagree_with_comment_only(page):
+    _put(page, "甲", {"a-1": _entry(page, "a-1", "approve")}, rid="rid-0001")
+    _put(page, "乙", {"a-1": _entry(page, "a-1", "keep")}, rid="rid-0002")
+    _put(page, "丙", {"a-1": _entry(page, "a-1", "", "留言")}, rid="rid-0003")
+    assert _status(page) == "disagree"
+
+
+def _drop_required(page):
+    p = page / "rounds" / "r1" / "items.json"
+    data = json.loads(p.read_text(encoding="utf-8"))
+    for it in data["items"]:
+        if it["id"] == "s-1":
+            for a in it["asks"]:
+                a["required"] = False
+    p.write_text(json.dumps(data, ensure_ascii=False), encoding="utf-8")
+
+
+def test_supply_without_required_asks(page):
+    _drop_required(page)
+    _put(page, "甲", {"s-1": _entry(page, "s-1", "", answers={"credit": "自拍"})}, rid="rid-0001")
+    assert _status(page, "s-1") == "supplied"
+
+
+def test_supply_without_required_asks_empty_is_commented(page):
+    _drop_required(page)
+    _put(page, "甲", {"s-1": _entry(page, "s-1", "", note="x", answers={"credit": " "})})
+    assert _status(page, "s-1") == "commented"
+
+
+def test_newest_stale_older_valid_is_stale(page):
+    _put(page, "甲", {"a-1": _entry(page, "a-1", "approve", at="2026-12-21T09:00:00Z")})
+    _put(page, "甲", {"a-1": _entry(page, "a-1", "keep", at="2026-12-21T10:00:00Z", hash_="0" * 16)})
+    d = merge.merge_round(page)
+    it = d["items"]["a-1"]
+    assert it["status"] == "stale"
+    assert [r["choice"] for r in it["duplicates"]] == ["approve"]
+
+
+def test_markdown_shows_duplicates_and_stale(page):
+    _put(page, "甲", {"a-1": _entry(page, "a-1", "approve", at="2026-12-21T09:00:00Z")})
+    _put(page, "甲", {"a-1": _entry(page, "a-1", "keep", at="2026-12-21T10:00:00Z", hash_="0" * 16)})
+    d = merge.merge_round(page)
+    md = merge.render_markdown(d, load_snapshot(page, 1))
+    assert "過期，不計" in md
+    dup_section = md.split("## 重複回覆")[1].split("## 名單外")[0]
+    assert "approve" in dup_section and "a-1" in dup_section
+
+
+def test_two_rounds_default_latest_and_round_option(page):
+    _put(page, "甲", {"a-1": _entry(page, "a-1", "approve")})
+    r2 = page / "rounds" / "r2"
+    r2.mkdir()
+    data = json.loads((page / "rounds" / "r1" / "items.json").read_text(encoding="utf-8"))
+    data["page"]["round"] = 2
+    (r2 / "items.json").write_text(json.dumps(data, ensure_ascii=False), encoding="utf-8")
+    assert merge.main([str(page)]) == 0
+    assert json.loads((page / "decisions-r2.json").read_text(encoding="utf-8"))["round"] == 2
+    assert not (page / "decisions-r1.json").exists()
+    assert merge.main([str(page), "--round", "1"]) == 0
+    d1 = json.loads((page / "decisions-r1.json").read_text(encoding="utf-8"))
+    assert d1["round"] == 1 and d1["items"]["a-1"]["status"] == "approved"
+    d2 = json.loads((page / "decisions-r2.json").read_text(encoding="utf-8"))
+    assert d2["items"]["a-1"]["status"] == "missing"
+
+
+def test_markdown_injection_names_do_not_create_headings(page):
+    evil = "甲\n## 偽造\n### 假項目"
+    _put(page, evil, {"a-1": _entry(page, "a-1", "approve", note="x\n## 偽造備註")}, rid="rid-0001")
+    d = merge.merge_round(page)
+    md = merge.render_markdown(d, load_snapshot(page, 1))
+    assert not any(l.startswith(("## 偽造", "### 假項目")) for l in md.splitlines())
+    assert "偽造" in md
