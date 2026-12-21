@@ -438,3 +438,19 @@ def test_long_link_message_matches_page(tmp_page):
     # 與 template.html 的 STR.skLinkLong / STR.skLinkNotHttps 同一格式（tests/page/test_local_storage.py 檢查頁面端）
     assert f"s-1：answers.img 有連結超過 2000 字，已移除：{LONG_URL[:60]}" in skipped
     assert "s-1：answers.img 有非 https 連結，已移除：http://bad.example/x" in skipped
+
+
+def test_db_docs_same_respondent_id_two_names_stay_separate(tmp_page, tmp_path):
+    """姓名模式改名後，舊姓名與新姓名的文件同一個 respondent_id；分成兩個回覆檔，交給 merge 標示核對。"""
+    build_page(tmp_page)
+    docs = [
+        {"id": "a-1~aaaa1111", "data": {"choice": "approve", "hash": "1" * 16, "by": "甲",
+                                         "respondent_id": "0123456789abcdef", "at": "2026-01-01T00:00:00Z"}},
+        {"id": "a-2~bbbb2222", "data": {"choice": "keep", "hash": "2" * 16, "by": "乙",
+                                         "respondent_id": "0123456789abcdef", "at": "2026-01-02T00:00:00Z"}},
+    ]
+    p = tmp_path / "d.jsonl"
+    p.write_text("\n".join(json.dumps(d, ensure_ascii=False) for d in docs), encoding="utf-8")
+    assert _run(tmp_page, p, extra=["--round", "1"]) == 0
+    saved = sorted((json.loads(f.read_text(encoding="utf-8")) for f in _files(tmp_page)), key=lambda s: s["by"])
+    assert [(s["by"], sorted(s["replies"])) for s in saved] == [("乙", ["a-2"]), ("甲", ["a-1"])]

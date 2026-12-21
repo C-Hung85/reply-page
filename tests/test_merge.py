@@ -396,3 +396,21 @@ def test_ambiguous_people_still_listed_for_two_live_ids(page):
     _put(page, "甲", {"a-2": _entry(page, "a-2", "keep", at=T1)}, rid="rid-0002")
     d = merge.merge_round(page)
     assert d["ambiguous_people"] == [{"name": "甲", "respondent_ids": ["rid-0001", "rid-0002"]}]
+
+
+# ---- 改名重新設計：同一 respondent_id、不同姓名 ----
+
+def test_same_respondent_id_under_two_names_is_flagged(page):
+    _put(page, "甲", {"a-1": _entry(page, "a-1", "approve", at=T1)}, rid="rid-0001")
+    _put(page, "乙", {"a-2": _entry(page, "a-2", "keep", at=T2)}, rid="rid-0001")
+    d = merge.merge_round(page)
+    assert {"respondent_id": "rid-0001", "names": sorted(["甲", "乙"])} in d["ambiguous_people"]
+    md = merge.render_markdown(d, load_snapshot(page, 1))
+    sec = md.split("## 需要核對的填寫者")[1]
+    assert "可能是同一人改名" in sec and "rid-0001" in sec and "甲" in sec and "乙" in sec
+
+
+def test_same_respondent_id_only_in_tombstone_is_not_flagged(page):
+    _put(page, "甲", {"a-1": _entry(page, "a-1", "approve", at=T1)}, rid="rid-0001")
+    _put(page, "乙", {"a-2": _entry(page, "a-2", "", at=T2)}, rid="rid-0001")
+    assert merge.merge_round(page)["ambiguous_people"] == []

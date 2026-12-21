@@ -210,6 +210,13 @@ def merge_round(page_dir: Path, round_: int | None = None) -> dict:
     missing_people = [n for k, n in resp_keys.items() if k not in people]
     unexpected = [n for k, n in people.items() if resp_keys and k not in resp_keys]
     ambiguous = [{"name": names[k], "respondent_ids": sorted(v)} for k, v in rids.items() if len(v) >= 2]
+    # 反過來：同一個 respondent_id 出現在不同姓名下（可能是同一人改名）
+    keys_by_rid: dict[str, set] = {}
+    for k, v in rids.items():
+        for rid in v:
+            keys_by_rid.setdefault(rid, set()).add(k)
+    ambiguous += [{"respondent_id": rid, "names": sorted(names[k] for k in ks)}
+                  for rid, ks in sorted(keys_by_rid.items()) if len(ks) >= 2]
 
     return {
         "format": FORMAT,
@@ -276,7 +283,9 @@ def render_markdown(decisions: dict, snapshot: dict) -> str:
     lines += [f"- {_md_text(n)}" for n in decisions["unexpected_people"]] or ["（無）"]
     lines += ["", "## 需要核對的填寫者", ""]
     lines += [f"- {_md_text(a['name'])}：同一姓名有多個填寫者代號（{'、'.join(_md_text(x) for x in a['respondent_ids'])}），"
-              "可能是換電腦，也可能是同名的兩人" for a in decisions["ambiguous_people"]] or ["（無）"]
+              "可能是換電腦，也可能是同名的兩人" if "name" in a else
+              f"- 填寫者代號 {_md_text(a['respondent_id'])} 用過多個姓名（{'、'.join(_md_text(n) for n in a['names'])}），"
+              "可能是同一人改名" for a in decisions["ambiguous_people"]] or ["（無）"]
     lines += ["", "全部填寫者姓名（請核對是否有人用了不同寫法）：" + ("、".join(_md_text(n) for n in decisions["people"]) or "（無）")]
     if decisions["unreadable_files"]:
         lines += ["", "## 無法讀取的回覆檔", ""]

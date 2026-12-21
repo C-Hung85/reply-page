@@ -100,7 +100,8 @@ def group_db_docs(docs: list[dict], page: str, round_: int, item_ids=None,
             continue
         by = data.get("by") if isinstance(data.get("by"), str) else ""
         rid = data.get("respondent_id") if isinstance(data.get("respondent_id"), str) else ""
-        key = ("id:" + rid) if rid else ("name:" + normalize_name(by))
+        # 同一代號、不同姓名（例如姓名模式下改名）分開，交給 merge 標示「可能是同一人改名」
+        key = ("id:" + rid + "\0name:" + normalize_name(by)) if rid else ("name:" + normalize_name(by))
         p = people.setdefault(key, {"by": by, "rid": rid, "at": "", "replies": {}})
         entry = {k: data[k] for k in ("choice", "note", "answers", "hash", "at", "bulk") if k in data}
         at = entry.get("at") if isinstance(entry.get("at"), str) else ""

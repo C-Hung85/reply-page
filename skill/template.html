@@ -705,12 +705,10 @@ summary { cursor: pointer; min-height: 32px; padding: 4px 0; }
     function commit() {
       var v = input.value.trim().slice(0, 100);
       if (!v) return;
-      var before = remote && !remote.uid ? remote.who() : null;
       RP.identity.by = v;
       saveIdentity();
       renderIdentity();
       toolMsg("");
-      if (before && before.code && before.code !== remote.who().code) moveToNewName(before);
       if (remote) remote.reclassify();
       updateStatus();
     }
@@ -901,7 +899,7 @@ summary { cursor: pointer; min-height: 32px; padding: 4px 0; }
   // ident() 回傳 { code, by, rid }；code 為空字串代表現在還不能寫雲端（沒有 user id 也沒有姓名）
   function ArtifactStore(db, ident) {
     var col = "r" + data.page.round;
-    var queues = {}, last = null, listener = null, firstWaiters = [], retireLater = [];
+    var queues = {}, last = null, listener = null, firstWaiters = [];
     function splitId(docId) {
       for (var i = docId.lastIndexOf("~"); i > 0; i = docId.lastIndexOf("~", i - 1)) {
         var item = docId.slice(0, i);
@@ -910,7 +908,7 @@ summary { cursor: pointer; min-height: 32px; padding: 4px 0; }
       return null;
     }
     function classify() {
-      var code = ident().code, own = {}, others = {};
+      var who = ident(), code = who.code, own = {}, others = {};
       last.docs.forEach(function (d) {
         var sp = splitId(d.id), raw;
         if (!sp) return;
@@ -921,51 +919,39 @@ summary { cursor: pointer; min-height: 32px; padding: 4px 0; }
         var rep = res.replies && res.replies[sp.item];
         if (!rep) return;
         if (code && sp.code === code) own[sp.item] = rep;
-        else if (hasContent(rep) && rep.hash === itemById[sp.item].hash) others[sp.item] = (others[sp.item] || 0) + 1;
+        // 「另有 N 人」不算 respondent_id 是自己的文件（例如姓名模式下自己改名前的文件）
+        else if (hasContent(rep) && rep.hash === itemById[sp.item].hash &&
+                 !(raw.respondent_id && (raw.respondent_id === who.rid || raw.respondent_id === RP.identity.respondent_id))) {
+          others[sp.item] = (others[sp.item] || 0) + 1;
+        }
       });
       return { own: own, others: others, trusted: !last.fromCache, pending: last.pending };
     }
     function deliver() { if (listener && last) listener(classify()); }
-    // 舊代號的每份文件（快照裡有的，以及寫入還在進行或排隊的）寫入清除紀錄
-    function retireNow(old, at) {
-      var ids = {};
-      last.docs.forEach(function (d) { var sp = splitId(d.id); if (sp && sp.code === old.code) ids[sp.item] = true; });
-      Object.keys(queues).forEach(function (k) {
-        var e = queues[k];
-        if (e.code === old.code && (e.busy || e.op)) ids[e.item] = true;
-      });
-      Object.keys(ids).forEach(function (item) {
-        enqueue(item, old.code, {
-          choice: "", note: "", answers: {}, hash: itemById[item].hash, at: at, bulk: false,
-          by: old.by, respondent_id: old.rid
-        }).catch(function () { /* 沒寫成：舊代號的文件留著，merge 會列成另一位填寫者 */ });
-      });
+    // 每份文件一次只有一個寫入在進行；進行中又來新的，只留最新的一個
+    function enqueue(id, op) {
+      var e = queues[id] || (queues[id] = { busy: false, op: null, waiters: [] });
+      e.op = op;
+      return new Promise(function (res, rej) { e.waiters.push({ res: res, rej: rej }); pump(id); });
     }
-    // 每份文件（<項目 id>~<代號>）一次只有一個寫入在進行；進行中又來新的，只留最新的一個
-    function enqueue(item, code, body) {
-      var key = item + "~" + code;
-      var e = queues[key] || (queues[key] = { item: item, code: code, busy: false, op: null, waiters: [] });
-      e.op = body;
-      return new Promise(function (res, rej) { e.waiters.push({ res: res, rej: rej }); pump(key); });
-    }
-    function pump(key) {
-      var e = queues[key];
+    function pump(id) {
+      var e = queues[id];
       if (e.busy || !e.op) return;
-      var body = e.op, ws = e.waiters, p;
+      var op = e.op, ws = e.waiters, p;
       e.op = null; e.waiters = []; e.busy = true;
       try {
-        p = db.doc(col + "/" + key).set(body);
+        var ref = db.doc(col + "/" + id + "~" + op.code);
+        p = ref.set(op.body);
       } catch (err) { p = Promise.reject(err); }
       Promise.resolve(p).then(function () {
-        e.busy = false; ws.forEach(function (w) { w.res(); }); pump(key);
+        e.busy = false; ws.forEach(function (w) { w.res(); }); pump(id);
       }, function (err) {
-        e.busy = false; ws.forEach(function (w) { w.rej(err); }); pump(key);
+        e.busy = false; ws.forEach(function (w) { w.rej(err); }); pump(id);
       });
     }
     db.collection(col).onSnapshot(function (snap) {
       var md = snap.metadata || {};
       last = { docs: Array.prototype.slice.call(snap.docs), fromCache: !!md.fromCache, pending: !!md.hasPendingWrites };
-      if (!last.fromCache) retireLater.splice(0).forEach(function (r) { retireNow(r.old, r.at); });
       var first = firstWaiters.splice(0);
       if (first.length) { var own = classify().own; first.forEach(function (w) { w(own); }); }
       deliver();
@@ -986,20 +972,12 @@ summary { cursor: pointer; min-height: 32px; padding: 4px 0; }
           choice: r.choice, note: r.note, answers: JSON.parse(JSON.stringify(r.answers || {})),
           hash: r.hash, at: r.at || "", bulk: !!r.bulk, by: who.by, respondent_id: who.rid
         };
-        return enqueue(id, who.code, body);
+        return enqueue(id, { code: who.code, body: body });
       },
-      // 舊代號（old = 改名前的 who()）的文件寫入清除紀錄；只在使用者改名時呼叫。
-      // 還沒收到伺服器快照（不知道雲端有哪些文件）時，等第一個伺服器快照再寫
-      retire: function (old, at) {
-        if (!last || last.fromCache) retireLater.push({ old: old, at: at });
-        else retireNow(old, at);
-      },
-      // 目前代號在最近一次快照裡的文件（已檢查），還沒有快照時是空的
-      own: function () { return last ? classify().own : {}; },
       subscribe: function (cb) { listener = cb; deliver(); },
       reclassify: function () { deliver(); },
       who: function () { return ident(); },
-      busy: function (id) { var e = queues[id + "~" + ident().code]; return !!e && (e.busy || !!e.op); }
+      busy: function (id) { var e = queues[id]; return !!e && (e.busy || !!e.op); }
     };
   }
   // 選擇儲存方式的唯一入口：本機暫存一定有（備援）；雲端連上後才加上。
@@ -1017,7 +995,9 @@ summary { cursor: pointer; min-height: 32px; padding: 4px 0; }
         var st = ArtifactStore(db, function () {
           var by = RP.identity.by;
           var code = uidCode || (by ? sha16(normalizeName(by)) : "");
-          return { code: code, by: by, rid: !code ? "" : /^[0-9a-f]{16}$/.test(code) ? code : sha16(code) };
+          // respondent_id：有 user id 時由它而來；姓名模式用這個瀏覽器的隨機代號（改名前後相同，merge 才能標出改名）
+          var rid = !code ? "" : !uidCode ? RP.identity.respondent_id : /^[0-9a-f]{16}$/.test(uidCode) ? uidCode : sha16(uidCode);
+          return { code: code, by: by, rid: rid };
         });
         st.uid = uidCode;  // 空字串：拿不到 user id，以姓名當代號（姓名辨識模式）
         return st;
@@ -1286,26 +1266,6 @@ summary { cursor: pointer; min-height: 32px; padding: 4px 0; }
       refreshShown();
     }
     try { saveMeta({ owner: uid }); } catch (e) { storeFailed(); }
-  }
-  // 姓名辨識模式改名：舊代號的文件寫入清除紀錄，不留下被算成「另有 1 人」的孤兒。
-  // 新代號在雲端已有比本機新的回覆（例如另一台裝置用這個姓名填過）：採用雲端的，不推送；
-  // 其餘以新代號寫入雲端並重新蓋時間（改回先前的姓名時，才不會被當時寫的清除紀錄蓋掉）
-  function moveToNewName(before) {
-    var now = new Date().toISOString(), cloud = remote.own();
-    items.forEach(function (it) {
-      var r = RP.state[it.id], c = cloud[it.id];
-      if (c && atOf(c) > atOf(r)) {
-        RP.state[it.id] = c;
-        store.put(it.id, c).catch(storeFailed);
-        return;
-      }
-      if (!r) return;
-      RP.state[it.id] = Object.assign({}, r, { at: now });
-      edited[it.id] = now;
-      delete acked[it.id];
-      persist(it.id, true);
-    });
-    remote.retire(before, now);
   }
   function startCloud() {
     var slow = setTimeout(function () { if (!remote) cloudNote(STR.cloudSlow); }, CLOUD_WAIT);

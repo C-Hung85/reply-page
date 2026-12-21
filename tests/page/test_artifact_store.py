@@ -214,7 +214,7 @@ def test_name_based_code_when_no_user(browser_page, page_html):
     cloud_ready(p)
     p.wait_for_function(f"!!window.__fake.docs['r1/a-1~{code}']")
     d = fake_doc(p, f"r1/a-1~{code}")
-    assert d["by"] == "Ａlice   Wang" and d["respondent_id"] == code
+    assert d["by"] == "Ａlice   Wang" and d["respondent_id"] == p.evaluate("RP.identity.respondent_id")
     p.wait_for_function(
         "!document.querySelector('article[data-id=\"a-1\"]').innerText.includes('未同步')")
 
@@ -516,7 +516,7 @@ def test_backup_export_uses_cloud_respondent_id(browser_page, page_html):
     assert d.value.suggested_filename == f"demo-check-r1-{rid[:8]}.json"
 
 
-# ---- 小問題修正（M6、M7）----
+# ---- 小問題修正（M6）----
 
 def name_code(name):
     return hashlib.sha256(normalize_name(name).encode("utf-8")).hexdigest()[:16]
@@ -566,138 +566,7 @@ def test_same_account_keeps_local_replies_made_before_cloud_connects(browser_pag
     assert p.locator("#rp-account-note").is_hidden()
 
 
-def test_rename_in_name_mode_moves_replies_and_clears_old_code(browser_page, page_html):
-    p = browser_page
-    h = item_hashes(page_html)
-    install(p, userNull=True)
-    p.goto(page_html)
-    p.wait_for_function("window.__fake.snapshots > 0")
-    p.fill("#rp-name", "甲")
-    p.click('#rp-identity [data-action="save-name"]')
-    cloud_ready(p)
-    click(p, "a-1", "approve")
-    click(p, "a-2", "keep")
-    old, new = name_code("甲"), name_code("乙")
-    p.wait_for_function(f"!!window.__fake.docs['r1/a-1~{old}'] && !!window.__fake.docs['r1/a-2~{old}']")
-    settle(p)
-    p.click('#rp-who [data-action="edit-name"]')
-    p.fill("#rp-name", "乙")
-    p.click('#rp-identity [data-action="save-name"]')
-    p.wait_for_function(f"!!window.__fake.docs['r1/a-1~{new}'] && !!window.__fake.docs['r1/a-2~{new}']")
-    settle(p)
-    assert fake_doc(p, f"r1/a-1~{new}")["choice"] == "approve"
-    assert fake_doc(p, f"r1/a-2~{new}")["choice"] == "keep"
-    assert fake_doc(p, f"r1/a-1~{new}")["by"] == "乙"
-    for iid in ("a-1", "a-2"):
-        t = fake_doc(p, f"r1/{iid}~{old}")
-        assert (t["choice"], t["note"], t["answers"], t["bulk"]) == ("", "", {}, False)
-        assert t["hash"] == h[iid] and t["at"] > OLD
-        assert t["by"] == "甲" and t["respondent_id"] == old
-        assert "另有" not in card(p, iid).inner_text()
-    assert p.evaluate("window.__fake.violations") == 0
-    assert p.locator("#rp-progress").inner_text().startswith("已回覆 2")
-
-
-def test_rename_back_and_forth_keeps_replies(browser_page, page_html):
-    p = browser_page
-    install(p, userNull=True)
-    p.goto(page_html)
-    p.wait_for_function("window.__fake.snapshots > 0")
-    p.fill("#rp-name", "甲")
-    p.click('#rp-identity [data-action="save-name"]')
-    cloud_ready(p)
-    click(p, "a-1", "approve")
-    for name in ("甲", "乙", "甲"):
-        if name != "甲" or p.evaluate("RP.identity.by") != "甲":
-            p.click('#rp-who [data-action="edit-name"]')
-            p.fill("#rp-name", name)
-            p.click('#rp-identity [data-action="save-name"]')
-        p.wait_for_function("([d, at]) => window.__fake.docs[d] && window.__fake.docs[d].at === at",
-                            arg=[f"r1/a-1~{name_code(name)}", p.evaluate("RP.state['a-1'].at")])
-        settle(p)
-    # 改回原本的姓名：先前寫在「甲」的清除紀錄不能把回覆清掉
-    assert p.evaluate("RP.state['a-1'].choice") == "approve"
-    assert fake_doc(p, f"r1/a-1~{name_code('甲')}")["choice"] == "approve"
-    assert fake_doc(p, f"r1/a-1~{name_code('乙')}")["choice"] == ""
-
-
 # ---- 審查回合 ----
-
-def test_rename_adopts_newer_cloud_replies_under_new_name(browser_page, page_html):
-    p = browser_page
-    h = item_hashes(page_html)
-    install(p, userNull=True)
-    p.goto(page_html)
-    p.wait_for_function("window.__fake.snapshots > 0")
-    p.fill("#rp-name", "甲")
-    p.click('#rp-identity [data-action="save-name"]')
-    cloud_ready(p)
-    old, new = name_code("甲"), name_code("乙")
-    click(p, "a-1", "approve")
-    click(p, "a-2", "approve")
-    click(p, "a-2", "approve")  # 清除：a-2 是清除紀錄
-    p.wait_for_function(f"window.__fake.docs['r1/a-2~{old}'] && window.__fake.docs['r1/a-2~{old}'].choice === ''")
-    settle(p)
-    # 另一台裝置以「乙」填了較新的回覆：時間晚於甲的回覆、早於改名
-    later_than(p, p.evaluate("RP.state['a-2'].at"))
-    t2 = p.evaluate("new Date().toISOString()")
-    for iid in ("a-1", "a-2"):
-        p.evaluate("([path, d]) => window.__fake.seed(path, d)",
-                   [f"r1/{iid}~{new}", doc(h, iid, choice="keep", at=t2, by="乙", respondent_id=new)])
-    settle(p)
-    later_than(p, t2)
-    p.click('#rp-who [data-action="edit-name"]')
-    p.fill("#rp-name", "乙")
-    p.click('#rp-identity [data-action="save-name"]')
-    settle(p)
-    for iid in ("a-1", "a-2"):
-        d = fake_doc(p, f"r1/{iid}~{new}")
-        assert (d["choice"], d["at"]) == ("keep", t2)
-        assert p.evaluate("id => RP.state[id].choice", iid) == "keep"
-    assert p.evaluate("window.__fake.violations") == 0
-
-
-def test_rename_before_first_snapshot_retires_after_trusted_snapshot(browser_page, page_html):
-    p = browser_page
-    install(p, userNull=True, manualSnapshots=True)
-    p.goto(page_html)
-    p.wait_for_function("window.__fake.useCalls.includes('user')")
-    p.fill("#rp-name", "甲")
-    p.click('#rp-identity [data-action="save-name"]')
-    cloud_ready(p)
-    old, new = name_code("甲"), name_code("乙")
-    click(p, "a-1", "approve")
-    p.wait_for_function(f"!!window.__fake.docs['r1/a-1~{old}']")
-    settle(p)
-    p.click('#rp-who [data-action="edit-name"]')
-    p.fill("#rp-name", "乙")
-    p.click('#rp-identity [data-action="save-name"]')  # 還沒收到任何 snapshot
-    settle(p)
-    p.evaluate("window.__fake.emitServer('r1')")
-    p.wait_for_function(f"window.__fake.docs['r1/a-1~{old}'].choice === ''")
-    settle(p)
-    assert fake_doc(p, f"r1/a-1~{new}")["choice"] == "approve"
-
-
-def test_rename_retires_old_doc_whose_write_is_in_flight(browser_page, page_html):
-    p = browser_page
-    install(p, userNull=True, ackHold=True)
-    p.goto(page_html)
-    p.wait_for_function("window.__fake.snapshots > 0")
-    p.fill("#rp-name", "甲")
-    p.click('#rp-identity [data-action="save-name"]')
-    cloud_ready(p)
-    old, new = name_code("甲"), name_code("乙")
-    click(p, "a-1", "approve")  # 寫入卡住，不在任何 snapshot 裡
-    p.click('#rp-who [data-action="edit-name"]')
-    p.fill("#rp-name", "乙")
-    p.click('#rp-identity [data-action="save-name"]')
-    p.evaluate("window.__fake.releaseAcks()")
-    settle(p)
-    assert fake_doc(p, f"r1/a-1~{old}")["choice"] == ""
-    assert fake_doc(p, f"r1/a-1~{new}")["choice"] == "approve"
-    assert p.evaluate("window.__fake.violations") == 0
-
 
 def test_other_account_keeps_edit_made_before_cloud_connects(browser_page, page_html):
     p = browser_page
@@ -723,3 +592,47 @@ def test_other_account_keeps_edit_made_before_cloud_connects(browser_page, page_
     assert q.evaluate("RP.state['a-2'].choice") == "keep"
     note = q.locator("#rp-account-note").inner_text()
     assert "另一個帳號" in note and "姓名" in note
+
+
+# ---- 改名重新設計：姓名模式改名不動舊姓名的文件 ----
+
+def test_rename_in_name_mode_writes_nothing_to_old_name_docs(browser_page, page_html):
+    p = browser_page
+    install(p, userNull=True)
+    p.goto(page_html)
+    p.wait_for_function("window.__fake.snapshots > 0")
+    p.fill("#rp-name", "甲")
+    p.click('#rp-identity [data-action="save-name"]')
+    cloud_ready(p)
+    click(p, "a-1", "approve")
+    click(p, "a-2", "keep")
+    old = name_code("甲")
+    p.wait_for_function(f"!!window.__fake.docs['r1/a-1~{old}'] && !!window.__fake.docs['r1/a-2~{old}']")
+    settle(p)
+    before = {k: fake_doc(p, f"r1/{k}~{old}") for k in ("a-1", "a-2")}
+    n = p.evaluate("window.__fake.sets.length")
+    p.click('#rp-who [data-action="edit-name"]')
+    p.fill("#rp-name", "乙")
+    p.click('#rp-identity [data-action="save-name"]')
+    settle(p)
+    later = p.evaluate("window.__fake.sets.slice(%d).map(s => s.path)" % n)
+    assert not [x for x in later if x.endswith("~" + old)]
+    assert {k: fake_doc(p, f"r1/{k}~{old}") for k in ("a-1", "a-2")} == before
+    for iid in ("a-1", "a-2"):  # 自己舊姓名的文件不算「另有 N 人」
+        assert "另有" not in card(p, iid).inner_text()
+
+
+def test_others_count_excludes_docs_with_own_respondent_id(browser_page, page_html):
+    p = browser_page
+    h = item_hashes(page_html)
+    install(p, userNull=True)
+    p.goto(page_html)
+    p.wait_for_function("window.__fake.snapshots > 0")
+    mine = p.evaluate("RP.identity.respondent_id")
+    p.evaluate("([path, d]) => window.__fake.seed(path, d)",
+               ["r1/a-1~" + name_code("舊名"), doc(h, "a-1", by="舊名", respondent_id=mine)])
+    p.evaluate("([path, d]) => window.__fake.seed(path, d)",
+               ["r1/a-2~" + name_code("別人"), doc(h, "a-2", by="別人", respondent_id="fedcba9876543210")])
+    settle(p)
+    assert "另有" not in card(p, "a-1").inner_text()
+    assert "另有 1 人已回覆" in card(p, "a-2").inner_text()
