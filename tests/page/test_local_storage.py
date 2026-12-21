@@ -354,3 +354,26 @@ def test_long_link_messages_match_scripts(browser_page, page_html):
     ta = card(p, "s-1").locator('[data-ask="img"]')
     ta.fill("https://ok.example/a.png\n" + LONG_URL)
     assert "第 2 行連結超過 2000 字" in card(p, "s-1").locator("[data-link-warn]").inner_text()
+
+
+# ---- 小問題修正（M5）：載入時略過的內容立刻寫回本機 ----
+
+def test_load_cleanup_is_written_back_immediately(browser_page, page_html):
+    p = browser_page
+    p.goto(page_html)
+    h = hashes(p)
+    dirty = {
+        "s-1": {"choice": "", "note": "", "answers": {"img": ["https://ok.example/a.png", "http://bad.example/x"]},
+                "hash": h["s-1"], "at": "2026-12-21T09:58:00Z", "bulk": False},
+        "a-2": {"choice": "bogus", "note": "", "answers": {}, "hash": h["a-2"], "at": "2026-12-21T09:58:00Z", "bulk": False},
+    }
+    p.evaluate("v => localStorage.setItem('reply-page:demo-check:r1', v)", json.dumps(dirty))
+    p.reload()
+    report = p.locator("#rp-import-report")
+    assert "http://bad.example/x" in report.inner_text() and "bogus" in report.inner_text()
+    p.reload()  # 沒有切到背景：清理結果在載入報告顯示時就已寫回
+    assert report.inner_text().strip() == ""
+    assert p.evaluate("RP.state['s-1'].answers.img") == ["https://ok.example/a.png"]
+    assert p.evaluate("RP.state['a-2'] || null") is None
+    saved = json.loads(p.evaluate("localStorage.getItem('reply-page:demo-check:r1')"))
+    assert set(saved) == {"s-1"} and saved["s-1"]["answers"]["img"] == ["https://ok.example/a.png"]

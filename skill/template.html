@@ -782,14 +782,16 @@ summary { cursor: pointer; min-height: 32px; padding: 4px 0; }
   // Store 介面：{ kind: "artifact"|"server"|"local", loadAll(): Promise<{ replies: {id: Reply}, skipped: [說明] }>,
   //   put(id, reply): Promise<void>, subscribe(cb): void,
   // 清除回覆不刪除：put 一筆空白回覆（含 at），讓較舊的回覆不會在同步時復活。
-  //   probe?(): boolean }
+  //   probe?(): boolean, cleanup?(replies): void }
   // probe 是選用的：有才呼叫，回傳 false 表示這個儲存方式現在不能寫（頁首顯示無法暫存警告）。
+  // cleanup 是選用的：loadAll 略過了內容時，把檢查後的結果寫回，下次載入不再重複提示。
   // ArtifactStore（Artifact 資料庫）以同一介面加入；ServerStore（本地 server）第一版不實作，
   // 之後同樣實作這個介面，並在 pickStore() 加一個判斷即可。
   var STORE_KEY = "reply-page:" + data.page.id + ":r" + data.page.round;
   var META_KEY = STORE_KEY + ":meta";
   function atOf(r) { return r && typeof r.at === "string" ? r.at : ""; }
   function LocalStore(key) {
+    var loaded = Object.create(null);  // loadAll 讀到的原始值，cleanup 用來判斷別的分頁有沒有改過
     // 每次寫入都先讀目前的暫存值再改一個鍵，避免蓋掉別的分頁剛存的回覆
     function readCur() {
       var out = Object.create(null), raw = null;
@@ -812,6 +814,7 @@ summary { cursor: pointer; min-height: 32px; padding: 4px 0; }
       },
       loadAll: function () {
         var raw = readCur(), plain = {}, rep = {};
+        loaded = raw;
         Object.keys(raw).forEach(function (k) { rep[k] = raw[k]; });
         var res = checkReplyFile({ format: "reply-page/1", page: data.page.id, round: data.page.round, replies: rep });
         if (res.replies) Object.keys(res.replies).forEach(function (id) { plain[id] = res.replies[id]; });
@@ -824,6 +827,15 @@ summary { cursor: pointer; min-height: 32px; padding: 4px 0; }
           if (cur[id] && atOf(cur[id]) > atOf(r)) return Promise.resolve();
           cur[id] = r; write(cur); return Promise.resolve();
         } catch (e) { return Promise.reject(e); }
+      },
+      // 只改載入後沒被別的分頁動過的鍵：檢查後還有內容的換成檢查結果，整筆被略過的刪掉
+      cleanup: function (replies) {
+        var cur = readCur();
+        Object.keys(loaded).forEach(function (k) {
+          if (JSON.stringify(cur[k]) !== JSON.stringify(loaded[k])) return;
+          if (has(replies, k)) cur[k] = replies[k]; else delete cur[k];
+        });
+        write(cur);
       },
       subscribe: function () { /* 瀏覽器暫存沒有外部變動來源 */ }
     };
@@ -1159,7 +1171,11 @@ summary { cursor: pointer; min-height: 32px; padding: 4px 0; }
   var localReady = store.loadAll().then(function (res) {
     var all = res.replies;
     Object.keys(all).forEach(function (id) { if (!RP.state[id]) RP.state[id] = all[id]; });
-    if (res.skipped.length) renderReport(STR.loadSkipped(res.skipped.length), res.skipped);
+    if (res.skipped.length) {
+      renderReport(STR.loadSkipped(res.skipped.length), res.skipped);
+      // 不合規定的內容已經提示過：立刻寫回檢查後的結果，重新整理後不再重複提示
+      try { if (store.cleanup) store.cleanup(all); } catch (e) { storeFailed(); }
+    }
     // 有內容但沒匯出過，或匯出後又改過，都算尚未匯出
     dirty = items.some(function (it) {
       var r = RP.state[it.id];
