@@ -215,7 +215,7 @@ def test_bad_hash_skipped(tmp_page, tmp_path, capsys):
     assert _saved(tmp_page)["replies"] == {}
 
 
-def test_text_and_link_limits(tmp_page, tmp_path, capsys):
+def test_text_and_link_limits(tmp_page, tmp_path):
     build_page(tmp_page)
     r = _reply()
     r["replies"]["a-1"]["note"] = "x" * 10_001
@@ -227,14 +227,23 @@ def test_text_and_link_limits(tmp_page, tmp_path, capsys):
     assert "a-1" not in saved
     assert saved["s-1"]["answers"] == {"img": []}
     assert len(saved["c-1"]["note"]) == 10_000
-    r2 = _reply()
-    r2["replies"]["s-1"]["answers"] = {"img": [f"https://e.com/{i}" for i in range(51)]}
-    assert _run(tmp_page, _write(tmp_path, r2, "two.json")) == 0
-    ok = _reply()
-    ok["replies"]["s-1"]["answers"] = {"img": [f"https://e.com/{i}" for i in range(50)]}
-    assert _run(tmp_page, _write(tmp_path, ok, "three.json")) == 0
+
+
+def test_link_count_limit(tmp_page, tmp_path, capsys):
+    build_page(tmp_page)
+    over = _reply()
+    over["replies"]["s-1"]["answers"] = {"img": [f"https://e.com/{i}" for i in range(51)], "credit": "c"}
+    assert _run(tmp_page, _write(tmp_path, over)) == 0
     out = capsys.readouterr().out
-    assert "超過" in out
+    assert "answers.img" in out and "超過 50 筆" in out
+    assert _saved(tmp_page)["replies"]["s-1"]["answers"] == {"credit": "c"}
+    ok = _reply(by="另一人", respondent_id="0123456789abcdef")
+    links = [f"https://e.com/{i}" for i in range(50)]
+    ok["replies"]["s-1"]["answers"] = {"img": links}
+    assert _run(tmp_page, _write(tmp_path, ok, "ok.json")) == 0
+    saved = [json.loads(f.read_text(encoding="utf-8")) for f in _files(tmp_page)]
+    mine = [s for s in saved if s["by"] == "另一人"][0]
+    assert mine["replies"]["s-1"]["answers"]["img"] == links
 
 
 def test_name_and_respondent_id_limits(tmp_page, tmp_path):
@@ -319,7 +328,7 @@ def test_deeply_nested_json_rejected(tmp_page, tmp_path):
     assert _run(tmp_page, q) == 1
 
 
-def test_tmp_removed_when_write_fails(tmp_page, monkeypatch, capsys):
+def test_tmp_removed_when_write_fails(tmp_page, monkeypatch):
     build_page(tmp_page)
 
     def boom(*a, **k):
