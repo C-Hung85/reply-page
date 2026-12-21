@@ -288,3 +288,36 @@ def test_string_effect_is_shown(browser_page, tmp_page, edit_items, build_url):
     effects = p.locator('article.card[data-id="a-1"] .rp-effects')
     assert effects.count() == 1
     assert "按了核准會重寫整段" in effects.text_content()
+
+
+# ---- 小問題修正（M3）：前後對照以 token 比對 ----
+
+def _diff(browser_page, tmp_page, edit_items, build_url, before, after):
+    def fn(d):
+        d["items"][0]["before"], d["items"][0]["after"] = before, after
+    edit_items(fn)
+    p = browser_page
+    p.goto(build_url(tmp_page))
+    c = p.locator('article.card[data-id="a-1"]')
+    return c.locator(".rp-before del").all_inner_texts(), c.locator(".rp-after ins").all_inner_texts()
+
+
+def test_diff_time_changes_as_whole_token(browser_page, tmp_page, edit_items, build_url):
+    assert _diff(browser_page, tmp_page, edit_items, build_url,
+                 "門診 09:58 開始", "門診 10:05 開始") == (["09:58"], ["10:05"])
+
+
+def test_diff_number_changes_as_whole_token(browser_page, tmp_page, edit_items, build_url):
+    assert _diff(browser_page, tmp_page, edit_items, build_url,
+                 "第 12 頁", "第 13 頁") == (["12"], ["13"])
+
+
+def test_diff_dates_decimals_and_words_are_tokens(browser_page, tmp_page, edit_items, build_url):
+    assert _diff(browser_page, tmp_page, edit_items, build_url,
+                 "2026-12-21 用 2.5 mg OCT", "2026-12-28 用 2.0 mg OCTA") == (
+        ["2026-12-21", "2.5", "OCT"], ["2026-12-28", "2.0", "OCTA"])
+
+
+def test_diff_chinese_still_per_character_with_surrogates(browser_page, tmp_page, edit_items, build_url):
+    assert _diff(browser_page, tmp_page, edit_items, build_url,
+                 "甲😀乙丙", "甲😀丁丙") == (["乙"], ["丁"])

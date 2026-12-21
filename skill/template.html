@@ -217,11 +217,14 @@ summary { cursor: pointer; min-height: 32px; padding: 4px 0; }
     return el("a", { href: url, target: "_blank", rel: "noopener noreferrer", text: text || url });
   }
 
-  // ===== 4. 字元級對照 =====
+  // ===== 4. 前後對照（以 token 比對）=====
+  // 連續英數字是一個 token；數字中間夾 . : / - 也算同一個（10:05、2.5、2026-12-21）；其餘逐字（含 surrogate pair）
   var DIFF_LIMIT = 4000;
+  var TOKEN_RE = /[A-Za-z0-9]+(?:(?<=[0-9])[.:\/-][0-9][A-Za-z0-9]*)*|[\s\S]/gu;
+  function tokens(s) { return s.match(TOKEN_RE) || []; }
   function diffChars(a, b) {
-    var A = Array.from(a), B = Array.from(b);
-    if (A.length > DIFF_LIMIT || B.length > DIFF_LIMIT) return null;
+    if (cpLen(a) > DIFF_LIMIT || cpLen(b) > DIFF_LIMIT) return null;
+    var A = tokens(a), B = tokens(b);
     var p = 0;
     while (p < A.length && p < B.length && A[p] === B[p]) p++;
     var s = 0;
