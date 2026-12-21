@@ -40,6 +40,9 @@ button {
 }
 .warn { background: var(--warn-bg); color: var(--warn-fg); padding: 8px 10px; border-radius: 8px; margin: 8px 0; }
 .warn[hidden] { display: none; }
+.rp-sync { color: var(--warn-fg); background: var(--warn-bg); border-radius: 6px; padding: 0 6px; }
+.rp-sync[hidden], .rp-others[hidden] { display: none; }
+.rp-others { color: var(--muted); font-size: .9rem; margin: 4px 0; }
 #rp-export-text { width: 100%; min-height: 140px; font-family: ui-monospace, Consolas, monospace; font-size: .85rem; }
 #rp-export-text[hidden] { display: none; }
 #rp-import-report ul { margin: 4px 0; padding-left: 1.4em; }
@@ -88,6 +91,7 @@ summary { cursor: pointer; min-height: 32px; padding: 4px 0; }
   <p id="rp-contact" class="contact"></p>
   <div class="bar"><span id="rp-status"></span><span id="rp-progress"></span><span id="rp-who"></span></div>
   <p id="rp-warn" class="warn" role="alert" hidden></p>
+  <p id="rp-cloud-note" class="warn" role="status" hidden></p>
   <div id="rp-tools" class="bar">
     <button id="rp-export" type="button"></button>
     <button id="rp-copy" type="button"></button>
@@ -119,6 +123,12 @@ summary { cursor: pointer; min-height: 32px; padding: 4px 0; }
     storageUnexported: "存在：只存在這台電腦，尚未匯出",
     storageExported: function (t) { return "存在：只存在這台電腦，已匯出（" + t + "）"; },
     noStorage: "這台電腦無法暫存，關掉頁面就會遺失，請隨時匯出或複製",
+    storageCloud: "存在：Claude 雲端",
+    unsynced: "未同步",
+    othersReplied: function (n) { return "另有 " + n + " 人已回覆"; },
+    cloudSlow: "還沒連上 Claude 雲端，先存在這台電腦；連上後會自動同步",
+    cloudFail: "連不上 Claude 雲端，目前只存在這台電腦，請隨時匯出或複製",
+    cloudErr: "讀取 Claude 雲端時出錯，目前先以這台電腦上的回覆為準",
     exportBtn: "下載回覆檔", copyBtn: "複製全文", showBtn: "顯示全文", hideBtn: "收起全文",
     importLabel: "匯入先前的回覆檔",
     copied: "已複製", copyFailed: "無法自動複製，請從「顯示全文」手動複製",
@@ -242,6 +252,13 @@ summary { cursor: pointer; min-height: 32px; padding: 4px 0; }
   var RP = window.RP = { state: {}, identity: { by: "", respondent_id: "" }, items: items };
   var cards = {};
   var filter = "all";
+  var othersCount = {};   // 項目 id -> 其他人已回覆的人數（雲端模式才有）
+  var remote = null;      // 雲端儲存，連上後才有
+  var acked = {};         // 項目 id -> 雲端已確認的 at
+  function isUnsynced(id) {
+    var r = RP.state[id];
+    return !!remote && hasContent(r) && acked[id] !== (r.at || "");
+  }
 
   function replyOf(id) { return RP.state[id]; }
   function isStale(id) {
@@ -330,9 +347,11 @@ summary { cursor: pointer; min-height: 32px; padding: 4px 0; }
     var kindText = STR.kind[it.type] + " · " + it.where;
     card.appendChild(el("div", { class: "card-head" }, [
       el("span", { text: kindText }),
-      el("span", { class: "rp-state", text: STR.state.open })
+      el("span", { class: "rp-state", text: STR.state.open }),
+      el("span", { class: "rp-sync", text: STR.unsynced, hidden: "" })
     ]));
     card.appendChild(el("div", { class: "q", text: it.question }));
+    card.appendChild(el("div", { class: "rp-others", hidden: "" }));
     card.appendChild(el("div", { class: "rp-stale-note stale-note", hidden: "" }, [STR.state.stale]));
 
     var detail = el("div", { class: "rp-detail" });
@@ -441,6 +460,10 @@ summary { cursor: pointer; min-height: 32px; padding: 4px 0; }
     var label = noteOnly ? STR.state.comment : STR.state[st];
     card.querySelector(".rp-state").textContent = label;
     card.querySelector(".rp-stale-note").hidden = st !== "stale";
+    card.querySelector(".rp-sync").hidden = !isUnsynced(id);
+    var oc = othersCount[id] || 0, ob = card.querySelector(".rp-others");
+    ob.hidden = !oc;
+    ob.textContent = oc ? STR.othersReplied(oc) : "";
     var tg = card.querySelector(".toggle");
     tg.textContent = card.hasAttribute("data-expanded") ? STR.collapse : STR.expand;
     var note = card.querySelector('[data-field="note"]');
@@ -577,6 +600,7 @@ summary { cursor: pointer; min-height: 32px; padding: 4px 0; }
       RP.identity.by = v;
       saveIdentity();
       renderIdentity();
+      if (remote) remote.reclassify();
     }
     btn.addEventListener("click", commit);
     input.addEventListener("keydown", function (e) { if (e.key === "Enter") commit(); });
@@ -656,6 +680,7 @@ summary { cursor: pointer; min-height: 32px; padding: 4px 0; }
   // 之後同樣實作這個介面，並在 pickStore() 加一個判斷即可。
   var STORE_KEY = "reply-page:" + data.page.id + ":r" + data.page.round;
   var META_KEY = STORE_KEY + ":meta";
+  function atOf(r) { return r && typeof r.at === "string" ? r.at : ""; }
   function LocalStore(key) {
     // 每次寫入都先讀目前的暫存值再改一個鍵，避免蓋掉別的分頁剛存的回覆
     function readCur() {
@@ -684,23 +709,185 @@ summary { cursor: pointer; min-height: 32px; padding: 4px 0; }
         if (res.replies) Object.keys(res.replies).forEach(function (id) { plain[id] = res.replies[id]; });
         return Promise.resolve(plain);
       },
+      // 已存的回覆 at 比這次寫入的晚時不覆蓋（背景分頁的舊資料不能蓋掉別的分頁剛存的新回覆）
       put: function (id, r) {
-        try { var cur = readCur(); cur[id] = r; write(cur); return Promise.resolve(); }
-        catch (e) { return Promise.reject(e); }
+        try {
+          var cur = readCur();
+          if (cur[id] && atOf(cur[id]) > atOf(r)) return Promise.resolve();
+          cur[id] = r; write(cur); return Promise.resolve();
+        } catch (e) { return Promise.reject(e); }
       },
-      remove: function (id) {
-        try { var cur = readCur(); delete cur[id]; write(cur); return Promise.resolve(); }
-        catch (e) { return Promise.reject(e); }
+      remove: function (id, at) {
+        try {
+          var cur = readCur();
+          if (cur[id] && atOf(cur[id]) > (at || "")) return Promise.resolve();
+          delete cur[id]; write(cur); return Promise.resolve();
+        } catch (e) { return Promise.reject(e); }
       },
       subscribe: function () { /* 瀏覽器暫存沒有外部變動來源 */ }
     };
   }
-  function pickStore() { return LocalStore(STORE_KEY); }
+  // ---- 雲端儲存（Claude Artifact 資料庫）----
+  // collection r<輪次>；每人每項一份文件，文件 id = <項目 id>~<填寫者代號>
+  var CLOUD_WAIT = 10000;
+  function sha16(str) {
+    var m = new TextEncoder().encode(str), l = m.length, n = ((l + 9 + 63) >> 6) << 6;
+    var b = new Uint8Array(n);
+    b.set(m); b[l] = 0x80;
+    var dv = new DataView(b.buffer);
+    dv.setUint32(n - 4, (l * 8) >>> 0);
+    dv.setUint32(n - 8, Math.floor(l * 8 / 4294967296));
+    var K = [], H = [], p = 2;
+    while (K.length < 64) {
+      var prime = true;
+      for (var d = 2; d * d <= p; d++) if (p % d === 0) { prime = false; break; }
+      if (prime) {
+        if (H.length < 8) H.push(Math.floor((Math.sqrt(p) % 1) * 4294967296));
+        K.push(Math.floor((Math.pow(p, 1 / 3) % 1) * 4294967296));
+      }
+      p++;
+    }
+    var w = new Array(64), h = H.slice();
+    function rr(x, k) { return (x >>> k) | (x << (32 - k)); }
+    for (var o = 0; o < n; o += 64) {
+      var i;
+      for (i = 0; i < 16; i++) w[i] = dv.getUint32(o + i * 4);
+      for (i = 16; i < 64; i++) {
+        var s0 = rr(w[i - 15], 7) ^ rr(w[i - 15], 18) ^ (w[i - 15] >>> 3);
+        var s1 = rr(w[i - 2], 17) ^ rr(w[i - 2], 19) ^ (w[i - 2] >>> 10);
+        w[i] = (w[i - 16] + s0 + w[i - 7] + s1) >>> 0;
+      }
+      var a = h[0], b2 = h[1], c = h[2], d2 = h[3], e = h[4], f = h[5], g = h[6], hh = h[7];
+      for (i = 0; i < 64; i++) {
+        var t1 = (hh + (rr(e, 6) ^ rr(e, 11) ^ rr(e, 25)) + ((e & f) ^ (~e & g)) + K[i] + w[i]) >>> 0;
+        var t2 = ((rr(a, 2) ^ rr(a, 13) ^ rr(a, 22)) + ((a & b2) ^ (a & c) ^ (b2 & c))) >>> 0;
+        hh = g; g = f; f = e; e = (d2 + t1) >>> 0; d2 = c; c = b2; b2 = a; a = (t1 + t2) >>> 0;
+      }
+      var add = [a, b2, c, d2, e, f, g, hh];
+      for (i = 0; i < 8; i++) h[i] = (h[i] + add[i]) >>> 0;
+    }
+    return ("00000000" + h[0].toString(16)).slice(-8) + ("00000000" + h[1].toString(16)).slice(-8);
+  }
+  // 與 rp_items.normalize_name 同一規則（casefold 以 toLowerCase 近似）
+  function normalizeName(s) { return s.normalize("NFKC").trim().replace(/\s+/g, " ").toLowerCase(); }
 
-  var store = null, dirty = false, exportedAt = "", storageBroken = false;
+  // ident() 回傳 { code, by, rid }；code 為空字串代表現在還不能寫雲端（沒有 user id 也沒有姓名）
+  function ArtifactStore(db, ident) {
+    var col = "r" + data.page.round;
+    var queues = {}, known = {}, last = null, listener = null, firstWaiters = [];
+    function splitId(docId) {
+      for (var i = docId.lastIndexOf("~"); i > 0; i = docId.lastIndexOf("~", i - 1)) {
+        var item = docId.slice(0, i);
+        if (has(itemById, item) && i < docId.length - 1) return { item: item, code: docId.slice(i + 1) };
+      }
+      return null;
+    }
+    function classify() {
+      var code = ident().code, own = {}, others = {};
+      last.docs.forEach(function (d) {
+        var sp = splitId(d.id), raw;
+        if (!sp) return;
+        try { raw = d.data(); } catch (e) { return; }
+        var reps = Object.create(null);
+        reps[sp.item] = raw;
+        var res = checkReplyFile({ format: "reply-page/1", page: data.page.id, round: data.page.round, replies: reps });
+        var rep = res.replies && res.replies[sp.item];
+        if (!rep || !hasContent(rep)) return;
+        if (code && sp.code === code) own[sp.item] = rep;
+        else if (rep.hash === itemById[sp.item].hash) others[sp.item] = (others[sp.item] || 0) + 1;
+      });
+      known = {};
+      Object.keys(own).forEach(function (id) { known[id] = true; });
+      return { own: own, others: others, trusted: !last.fromCache };
+    }
+    function deliver() { if (listener && last) listener(classify()); }
+    // 每份文件一次只有一個寫入在進行；進行中又來新的，只留最新的一個
+    function enqueue(id, op) {
+      var e = queues[id] || (queues[id] = { busy: false, op: null, waiters: [] });
+      e.op = op;
+      return new Promise(function (res, rej) { e.waiters.push({ res: res, rej: rej }); pump(id); });
+    }
+    function pump(id) {
+      var e = queues[id];
+      if (e.busy || !e.op) return;
+      var op = e.op, ws = e.waiters, p;
+      e.op = null; e.waiters = []; e.busy = true;
+      try {
+        var ref = db.doc(col + "/" + id + "~" + op.code);
+        p = op.del ? ref.delete() : ref.set(op.body);
+      } catch (err) { p = Promise.reject(err); }
+      Promise.resolve(p).then(function () {
+        e.busy = false; ws.forEach(function (w) { w.res(); }); pump(id);
+      }, function (err) {
+        e.busy = false; ws.forEach(function (w) { w.rej(err); }); pump(id);
+      });
+    }
+    db.collection(col).onSnapshot(function (snap) {
+      last = { docs: Array.prototype.slice.call(snap.docs), fromCache: !!(snap.metadata && snap.metadata.fromCache) };
+      var first = firstWaiters.splice(0);
+      if (first.length) { var own = classify().own; first.forEach(function (w) { w(own); }); }
+      deliver();
+    }, function () { if (listener) listener({ error: true }); });
+    return {
+      kind: "artifact",
+      loadAll: function () {
+        return new Promise(function (res) {
+          if (last) res(classify().own); else firstWaiters.push(res);
+        });
+      },
+      ready: function () { return !!ident().code; },
+      put: function (id, r) {
+        var who = ident();
+        if (!who.code) return Promise.reject(new Error("no code"));
+        var body = {
+          choice: r.choice, note: r.note, answers: JSON.parse(JSON.stringify(r.answers || {})),
+          hash: r.hash, at: r.at || "", bulk: !!r.bulk, by: who.by, respondent_id: who.rid
+        };
+        known[id] = true;
+        return enqueue(id, { code: who.code, body: body });
+      },
+      remove: function (id) {
+        var who = ident();
+        if (!who.code) return Promise.reject(new Error("no code"));
+        known[id] = false;
+        return enqueue(id, { code: who.code, del: true });
+      },
+      subscribe: function (cb) { listener = cb; deliver(); },
+      reclassify: function () { deliver(); },
+      busy: function (id) { var e = queues[id]; return !!e && (e.busy || !!e.op); },
+      has: function (id) { return !!known[id] || this.busy(id); }
+    };
+  }
+  // 選擇儲存方式的唯一入口：本機暫存一定有（備援）；雲端連上後才加上。
+  // 之後的 ServerStore 在 pickRemoteStore() 加一個判斷即可。
+  function pickStore() { return LocalStore(STORE_KEY); }
+  function pickRemoteStore() {
+    if (!window.claude || typeof window.claude.use !== "function") return Promise.resolve(null);
+    return Promise.resolve(window.claude.use("db")).then(function (db) {
+      if (!db) return null;
+      return Promise.resolve(window.claude.use("user")).then(function (u) {
+        return u && typeof u.id === "function" ? u.id() : "";
+      }).catch(function () { return ""; }).then(function (uid) {
+        uid = typeof uid === "string" ? uid : "";
+        var uidCode = !uid ? "" : /^[A-Za-z0-9_-]{1,128}$/.test(uid) ? uid : sha16(uid);
+        return ArtifactStore(db, function () {
+          var by = RP.identity.by;
+          var code = uidCode || (by ? sha16(normalizeName(by)) : "");
+          return { code: code, by: by, rid: !code ? "" : /^[0-9a-f]{16}$/.test(code) ? code : sha16(code) };
+        });
+      });
+    });
+  }
+
+  var store = null, dirty = false, exportedAt = "", storageBroken = false, cloudTrusted = false;
+  function cloudNote(t) {
+    var n = document.getElementById("rp-cloud-note");
+    n.hidden = !t;
+    n.textContent = t || "";
+  }
   function updateStatus() {
-    document.getElementById("rp-status").textContent =
-      !dirty && exportedAt ? STR.storageExported(new Date(exportedAt).toLocaleString()) : STR.storageUnexported;
+    document.getElementById("rp-status").textContent = remote ? STR.storageCloud
+      : !dirty && exportedAt ? STR.storageExported(new Date(exportedAt).toLocaleString()) : STR.storageUnexported;
     var w = document.getElementById("rp-warn");
     w.hidden = !storageBroken;
     w.textContent = storageBroken ? STR.noStorage : "";
@@ -710,11 +897,25 @@ summary { cursor: pointer; min-height: 32px; padding: 4px 0; }
     var ta = document.getElementById("rp-export-text");
     if (ta && !ta.hidden) ta.value = exportText();
   }
+  // 把一項推到雲端（尚未確認的才推；進行中的寫入已經涵蓋最新值）
+  function pushCloud(id) {
+    var r = RP.state[id];
+    if (!remote || !r || !remote.ready()) return;
+    if (hasContent(r)) {
+      var at = r.at || "";
+      if (acked[id] === at) return;
+      remote.put(id, r).then(function () { acked[id] = at; updateCard(id); }, function () { /* 保持「未同步」 */ });
+    } else if (remote.has(id)) {
+      remote.remove(id).catch(function () { /* 下次同步時再處理 */ });
+    }
+  }
   // 只寫入，不動「尚未匯出」狀態
   function write(id) {
     var r = RP.state[id];
-    var p = hasContent(r) ? store.put(id, r) : store.remove(id);
+    var p = hasContent(r) ? store.put(id, r) : store.remove(id, r && r.at);
     p.catch(storeFailed);
+    pushCloud(id);
+    updateCard(id);
     refreshShown();
   }
   // 使用者修改：標記尚未匯出並寫入
@@ -844,7 +1045,7 @@ summary { cursor: pointer; min-height: 32px; padding: 4px 0; }
   if (store.probe && !store.probe()) storageBroken = true;
   updateStatus();
   exportedAt = loadMeta();
-  store.loadAll().then(function (all) {
+  var localReady = store.loadAll().then(function (all) {
     Object.keys(all).forEach(function (id) { if (!RP.state[id]) RP.state[id] = all[id]; });
     // 有內容但沒匯出過，或匯出後又改過，都算尚未匯出
     dirty = items.some(function (it) {
@@ -857,6 +1058,42 @@ summary { cursor: pointer; min-height: 32px; padding: 4px 0; }
     storeFailed();
     RP.refresh();
   });
+  // 雲端可能很晚才連上：先以本機資料運作，連上後再合併
+  function onCloud(s) {
+    if (s.error) { cloudNote(STR.cloudErr); return; }
+    othersCount = s.others;
+    Object.keys(s.own).forEach(function (id) {
+      var c = s.own[id], l = RP.state[id];
+      if (!l || atOf(c) > atOf(l)) {
+        RP.state[id] = c; acked[id] = atOf(c);
+        store.put(id, c).catch(storeFailed);
+      } else if (atOf(l) > atOf(c)) {
+        if (!remote.busy(id)) { delete acked[id]; pushCloud(id); }
+      } else if (s.trusted) acked[id] = atOf(l);
+    });
+    // 雲端沒有、本機有：只有確定是從伺服器讀到的快照才補寫（快取或空的快照不代表雲端沒有）
+    if (s.trusted) {
+      items.forEach(function (it) {
+        if (!has(s.own, it.id) && hasContent(RP.state[it.id]) && !remote.busy(it.id)) {
+          delete acked[it.id]; pushCloud(it.id);
+        }
+      });
+    }
+    refreshShown();
+    RP.refresh();
+  }
+  function startCloud() {
+    var slow = setTimeout(function () { if (!remote) cloudNote(STR.cloudSlow); }, CLOUD_WAIT);
+    localReady.then(pickRemoteStore).then(function (s) {
+      clearTimeout(slow);
+      if (!s) { cloudNote(STR.cloudFail); return; }
+      remote = s;
+      cloudNote("");
+      updateStatus();
+      s.subscribe(onCloud);
+    }).catch(function () { clearTimeout(slow); cloudNote(STR.cloudFail); });
+  }
+  if (window.claude && typeof window.claude.use === "function") startCloud();
   document.addEventListener("visibilitychange", function () {
     if (document.visibilityState === "hidden") persistAll();
   });

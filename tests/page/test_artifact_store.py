@@ -1,0 +1,273 @@
+import hashlib
+import json
+import re
+import sys
+from pathlib import Path
+from urllib.parse import unquote, urlparse
+
+import pytest
+
+ROOT = Path(__file__).resolve().parents[2]
+sys.path.insert(0, str(ROOT / "skill" / "scripts"))
+
+from rp_items import normalize_name  # noqa: E402
+
+pytestmark = pytest.mark.page
+
+FAKE_JS = (Path(__file__).parent / "fake_claude.js").read_text(encoding="utf-8")
+OLD = "2020-01-01T00:00:00.000Z"
+FUTURE = "2099-01-01T00:00:00.000Z"
+
+
+def card(p, iid):
+    return p.locator(f'article.card[data-id="{iid}"]')
+
+
+def click(p, iid, choice):
+    card(p, iid).locator(f'button[data-choice="{choice}"]').click()
+
+
+def item_hashes(url):
+    path = unquote(urlparse(url).path).lstrip("/")
+    text = Path(path).read_text(encoding="utf-8")
+    m = re.search(r'<script id="rp-data" type="application/json">(.*?)</script>', text, re.S)
+    return {i["id"]: i["hash"] for i in json.loads(m.group(1))["items"]}
+
+
+def doc(h, iid, **over):
+    d = {"choice": "approve", "note": "", "answers": {}, "hash": h[iid],
+         "at": OLD, "bulk": False, "by": "某人", "respondent_id": "0123456789abcdef"}
+    d.update(over)
+    return d
+
+
+def install(p, **cfg):
+    p.add_init_script("window.__FAKE_CONFIG = " + json.dumps(cfg, ensure_ascii=False) + ";")
+    p.add_init_script(FAKE_JS)
+
+
+def cloud_ready(p, timeout=8000):
+    p.wait_for_function(
+        "document.getElementById('rp-status').textContent.includes('Claude 雲端')", timeout=timeout)
+
+
+def fake_doc(p, path):
+    return p.evaluate("p => window.__fake.docs[p] || null", path)
+
+
+def test_uses_cloud_when_available(browser_page, page_html):
+    p = browser_page
+    install(p)
+    p.goto(page_html)
+    cloud_ready(p)
+    click(p, "a-1", "approve")
+    p.wait_for_function("!!window.__fake.docs['r1/a-1~u-me']")
+    d = fake_doc(p, "r1/a-1~u-me")
+    assert d["choice"] == "approve" and d["hash"] == item_hashes(page_html)["a-1"]
+    assert "by" in d and re.fullmatch(r"[0-9a-f]{16}", d["respondent_id"])
+    assert p.evaluate("window.__fake.useCalls.includes('db')")
+
+
+def test_unsynced_until_ack(browser_page, page_html):
+    p = browser_page
+    install(p, ackHold=True)
+    p.goto(page_html)
+    cloud_ready(p)
+    click(p, "a-1", "approve")
+    assert "未同步" in card(p, "a-1").inner_text()
+    assert "未同步" not in card(p, "a-2").inner_text()
+    p.evaluate("window.__fake.releaseAcks()")
+    p.wait_for_function("!!window.__fake.docs['r1/a-1~u-me']")
+    p.wait_for_function(
+        "!document.querySelector('article[data-id=\"a-1\"]').innerText.includes('未同步')")
+
+
+def test_late_cloud_older_does_not_overwrite_local(browser_page, page_html):
+    p = browser_page
+    h = item_hashes(page_html)
+    install(p, useDelay=2000, docs={"r1/a-1~u-me": doc(h, "a-1", choice="keep", at=OLD)})
+    p.goto(page_html)
+    assert "Claude 雲端" not in p.locator("#rp-status").inner_text()
+    click(p, "a-1", "approve")  # 雲端還沒連上：只存本機
+    cloud_ready(p)
+    assert p.evaluate("RP.state['a-1'].choice") == "approve"
+    p.wait_for_function("window.__fake.docs['r1/a-1~u-me'].choice === 'approve'")
+    assert card(p, "a-1").locator('button[data-choice="approve"]').get_attribute("aria-pressed") == "true"
+
+
+def test_cloud_newer_wins(browser_page, page_html):
+    p = browser_page
+    h = item_hashes(page_html)
+    install(p, useDelay=1000,
+            docs={"r1/a-1~u-me": doc(h, "a-1", choice="keep", note="雲端備註", at=FUTURE)})
+    p.goto(page_html)
+    click(p, "a-1", "approve")
+    cloud_ready(p)
+    p.wait_for_function("RP.state['a-1'].choice === 'keep'")
+    assert card(p, "a-1").locator('textarea[data-field="note"]').input_value() == "雲端備註"
+    assert fake_doc(p, "r1/a-1~u-me")["choice"] == "keep"
+    # 本機備援也跟著更新
+    p.reload()
+    p.wait_for_function("RP.state['a-1'] && RP.state['a-1'].choice === 'keep'")
+
+
+def test_two_people_do_not_overwrite(browser_page, page_html):
+    p = browser_page
+    h = item_hashes(page_html)
+    install(p, docs={"r1/a-1~u-other": doc(h, "a-1", choice="approve")})
+    p.goto(page_html)
+    cloud_ready(p)
+    p.wait_for_function(
+        "document.querySelector('article[data-id=\"a-1\"]').innerText.includes('另有 1 人已回覆')")
+    assert card(p, "a-1").get_attribute("data-state") == "open"  # 別人的不算自己的
+    assert "另有" not in card(p, "a-2").inner_text()
+    click(p, "a-1", "keep")
+    p.wait_for_function("!!window.__fake.docs['r1/a-1~u-me']")
+    assert fake_doc(p, "r1/a-1~u-me")["choice"] == "keep"
+    assert fake_doc(p, "r1/a-1~u-other")["choice"] == "approve"
+    assert "另有 1 人已回覆" in card(p, "a-1").inner_text()
+
+
+def test_cloud_unavailable_falls_back_to_local(browser_page, page_html):
+    p = browser_page
+    install(p, dbNull=True)
+    p.goto(page_html)
+    p.wait_for_function("window.__fake.useCalls.includes('db')")
+    click(p, "a-1", "approve")
+    p.wait_for_timeout(300)
+    assert "只存在這台電腦" in p.locator("#rp-status").inner_text()
+    assert "Claude 雲端" not in p.locator("#rp-status").inner_text()
+    assert p.evaluate("Object.keys(window.__fake.docs).length") == 0
+    p.reload()
+    assert card(p, "a-1").get_attribute("data-state") == "answered"
+
+
+def test_slow_cloud_shows_notice_after_10s_and_keeps_working(browser_page, page_html):
+    p = browser_page
+    p.clock.install()
+    install(p, useDelay=60000)
+    p.goto(page_html)
+    assert not p.locator("#rp-cloud-note").is_visible()
+    p.clock.run_for(10500)
+    assert p.locator("#rp-cloud-note").is_visible()
+    click(p, "a-1", "approve")
+    assert card(p, "a-1").get_attribute("data-state") == "answered"
+    p.clock.run_for(60000)  # use("db") 解析
+    p.clock.run_for(60000)  # use("user") 解析
+    p.clock.run_for(1000)
+    cloud_ready(p)
+    assert not p.locator("#rp-cloud-note").is_visible()
+    p.wait_for_function("!!window.__fake.docs['r1/a-1~u-me']")
+
+
+def test_stale_cloud_reply_not_counted(browser_page, page_html):
+    p = browser_page
+    h = item_hashes(page_html)
+    install(p, docs={"r1/a-1~u-me": doc(h, "a-1", hash="0123456789abcdef", at=OLD)})
+    p.goto(page_html)
+    cloud_ready(p)
+    p.wait_for_function("document.querySelector('article[data-id=\"a-1\"]').dataset.state === 'stale'")
+    assert "題目已更新" in card(p, "a-1").inner_text()
+    assert p.locator("#rp-progress").inner_text().startswith("已回覆 0")
+
+
+def test_invalid_cloud_docs_are_dropped(browser_page, page_html):
+    p = browser_page
+    h = item_hashes(page_html)
+    install(p, docs={
+        "r1/a-1~u-me": doc(h, "a-1", choice="bogus"),
+        "r1/a-2~u-me": doc(h, "a-2", choice="keep", hash="ZZZ"),
+        "r1/nope~u-me": doc(h, "a-1"),
+        "r1/c-1~u-other": doc(h, "c-1", choice="opt:nope"),
+    })
+    p.goto(page_html)
+    cloud_ready(p)
+    p.wait_for_function("window.__fake.snapshots > 0")
+    p.wait_for_timeout(200)
+    assert p.evaluate("RP.state['a-1']") is None
+    assert p.evaluate("RP.state['a-2']") is None
+    assert "另有" not in card(p, "c-1").inner_text()
+
+
+def test_name_based_code_when_no_user(browser_page, page_html):
+    p = browser_page
+    install(p, userNull=True)
+    p.goto(page_html)
+    cloud_ready(p)
+    click(p, "a-1", "approve")  # 還沒有姓名：不寫雲端
+    assert "未同步" in card(p, "a-1").inner_text()
+    p.fill("#rp-name", "  Ａlice   Wang ")
+    p.click('#rp-identity [data-action="save-name"]')
+    code = hashlib.sha256(normalize_name("Ａlice Wang").encode("utf-8")).hexdigest()[:16]
+    p.wait_for_function(f"!!window.__fake.docs['r1/a-1~{code}']")
+    d = fake_doc(p, f"r1/a-1~{code}")
+    assert d["by"] == "Ａlice   Wang" and d["respondent_id"] == code
+    p.wait_for_function(
+        "!document.querySelector('article[data-id=\"a-1\"]').innerText.includes('未同步')")
+
+
+def test_failed_write_stays_unsynced(browser_page, page_html):
+    p = browser_page
+    install(p, failSets=True)
+    p.goto(page_html)
+    cloud_ready(p)
+    click(p, "a-1", "approve")
+    p.wait_for_function("window.__fake.sets.length > 0")
+    p.wait_for_timeout(200)
+    assert "未同步" in card(p, "a-1").inner_text()
+    assert card(p, "a-1").get_attribute("data-state") == "answered"
+
+
+def test_one_write_at_a_time_per_doc(browser_page, page_html):
+    p = browser_page
+    install(p, ackHold=True)
+    p.goto(page_html)
+    cloud_ready(p)
+    click(p, "a-1", "approve")
+    click(p, "a-1", "keep")
+    click(p, "a-1", "keep")  # 取消
+    click(p, "a-1", "approve")
+    p.evaluate("window.__fake.releaseAcks()")
+    p.wait_for_function("window.__fake.docs['r1/a-1~u-me'] && window.__fake.docs['r1/a-1~u-me'].choice === 'approve'")
+    p.wait_for_function(
+        "!document.querySelector('article[data-id=\"a-1\"]').innerText.includes('未同步')")
+    assert p.evaluate("window.__fake.violations") == 0
+
+
+def test_local_put_does_not_clobber_newer_reply(browser_page, page_html):
+    p = browser_page
+    q = p.context.new_page()
+    try:
+        p.goto(page_html)
+        q.goto(page_html)
+        click(p, "a-1", "approve")           # at = t1
+        p.wait_for_timeout(20)
+        click(q, "a-1", "keep")              # at = t2 > t1，q 的記憶體裡原本沒有 a-1
+        p.evaluate("""() => {
+          Object.defineProperty(document, 'visibilityState', {configurable: true, get: () => 'hidden'});
+          document.dispatchEvent(new Event('visibilitychange'));
+        }""")
+        p.reload()
+        assert p.evaluate("RP.state['a-1'].choice") == "keep"
+    finally:
+        q.close()
+
+
+def test_local_remove_does_not_erase_newer_reply(browser_page, page_html):
+    p = browser_page
+    q = p.context.new_page()
+    try:
+        p.goto(page_html)
+        q.goto(page_html)
+        click(p, "a-1", "approve")
+        click(p, "a-1", "approve")           # 取消：p 的狀態是空回覆，at = t1
+        p.wait_for_timeout(20)
+        click(q, "a-1", "keep")              # t2 > t1
+        p.evaluate("""() => {
+          Object.defineProperty(document, 'visibilityState', {configurable: true, get: () => 'hidden'});
+          document.dispatchEvent(new Event('visibilitychange'));
+        }""")
+        p.reload()
+        assert p.evaluate("RP.state['a-1'].choice") == "keep"
+    finally:
+        q.close()
