@@ -487,11 +487,11 @@ summary { cursor: pointer; min-height: 32px; padding: 4px 0; }
 
   // ===== 7. 頁首、分組、進度、篩選 =====
   var groupCounters = {};
-  // 批次核准：只收 approve 類、未標 no_bulk、尚未回覆（含只留言）且不是過期的項目
+  // 批次核准：只收 approve 類、未標 no_bulk、尚未回覆（只留言的也算已回覆，排除）、不是過期，且目前畫面上看得到（沒被篩選藏起來）的項目
   function bulkIds(c) {
     return c.ids.filter(function (id) {
       var it = itemById[id];
-      return it.type === "approve" && !it.no_bulk && stateOf(id) === "open" && !hasContent(replyOf(id));
+      return it.type === "approve" && !it.no_bulk && stateOf(id) === "open" && !hasContent(replyOf(id)) && !(cards[id] && cards[id].hidden);
     });
   }
   function closeBulk(c) {
@@ -502,6 +502,7 @@ summary { cursor: pointer; min-height: 32px; padding: 4px 0; }
     var n = bulkIds(c).length;
     c.bulkBtn.textContent = STR.bulkBtn(n);
     if (!n) c.box.hidden = true;
+    else if (!c.box.hidden) c.q.textContent = STR.bulkAsk(n) + " ";
     c.bulkBtn.hidden = n === 0 || !c.box.hidden;
   }
   function buildBulk(c, gid) {
@@ -513,7 +514,7 @@ summary { cursor: pointer; min-height: 32px; padding: 4px 0; }
     var no = el("button", { type: "button", "data-bulk-cancel": "", text: STR.bulkNo });
     box.appendChild(q); box.appendChild(ok); box.appendChild(no);
     wrap.appendChild(btn); wrap.appendChild(box);
-    c.bulkBtn = btn; c.box = box;
+    c.bulkBtn = btn; c.box = box; c.q = q;
     btn.addEventListener("click", function () {
       q.textContent = STR.bulkAsk(bulkIds(c).length) + " ";
       box.hidden = false; btn.hidden = true;
@@ -541,6 +542,7 @@ summary { cursor: pointer; min-height: 32px; padding: 4px 0; }
   // 篩選只在按篩選鈕與整頁重繪時套用；填寫中的卡片不會因為狀態改變而消失
   function applyFilter() {
     items.forEach(function (it) { cards[it.id].hidden = !passesFilter(it.id); });
+    Object.keys(groupCounters).forEach(function (g) { if (groupCounters[g].bulkBtn) updateBulk(groupCounters[g]); });
   }
   RP.refresh = function () {
     items.forEach(function (it) { updateCard(it.id); });
@@ -592,12 +594,12 @@ summary { cursor: pointer; min-height: 32px; padding: 4px 0; }
       ]));
       var bulkRow = buildBulk(gc, g.id);
       main.appendChild(bulkRow);
-      updateBulk(gc);
       mine.forEach(function (it) {
         var c = buildCard(it);
         cards[it.id] = c;
         main.appendChild(c);
       });
+      updateBulk(gc);
     });
   }
 

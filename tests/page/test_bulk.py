@@ -45,7 +45,7 @@ def test_bulk_count_excludes_no_bulk_and_answered(browser_page, build_url, tmp_p
     page_html = build_url(tmp_page)
     p.goto(page_html)
     card(p, "b-1").locator('button[data-choice="keep"]').click()
-    assert "2" in bulk_btn(p).inner_text()
+    assert bulk_btn(p).inner_text() == "其餘 2 項全部核准"
     card(p, "b-1").locator('button[data-choice="keep"]').click()  # 取消 -> 3 項
     assert "3" in bulk_btn(p).inner_text()
     card(p, "b-2").locator('button[data-choice="approve"]').click()
@@ -138,3 +138,34 @@ def test_bulk_excludes_stale_and_hides_at_zero(browser_page, build_url, tmp_page
     assert reply(p, "b-2")["bulk"] is True
     assert reply(p, "b-1")["choice"] == "keep"
     assert bulk_btn(p).is_hidden()
+
+
+def test_confirm_prompt_refreshes_when_count_changes(browser_page, build_url, tmp_page, edit_items):
+    four(edit_items)
+    p = browser_page
+    p.goto(build_url(tmp_page))
+    bulk_btn(p).click()
+    assert "3" in p.locator(".bulk-ask").inner_text()
+    card(p, "b-1").locator('button[data-choice="keep"]').click()
+    assert p.locator(".bulk-ask").inner_text().strip() == "確定把這 2 項全部核准？"
+    p.locator("[data-bulk-confirm]").click()
+    assert reply(p, "b-1")["bulk"] is False
+    assert reply(p, "b-2")["bulk"] is True and reply(p, "b-4")["bulk"] is True
+
+
+def test_bulk_ignores_cards_hidden_by_filter(browser_page, build_url, tmp_page, edit_items):
+    four(edit_items)
+    p = browser_page
+    p.goto(build_url(tmp_page))
+    card(p, "b-1").locator('button[data-choice="unclear"]').click()
+    p.locator('[data-filter="unclear"]').click()
+    assert bulk_btn(p).is_hidden()  # 看得到的只有 b-1（已回覆），沒有可批次的
+    p.locator('[data-filter="all"]').click()
+    assert bulk_btn(p).inner_text() == "其餘 2 項全部核准"
+    card(p, "b-2").locator('button[data-choice="unclear"]').click()
+    p.locator('[data-filter="open"]').click()
+    assert bulk_btn(p).inner_text() == "其餘 1 項全部核准"
+    bulk_btn(p).click()
+    p.locator("[data-bulk-confirm]").click()
+    assert reply(p, "b-4")["bulk"] is True
+    assert reply(p, "b-2")["choice"] == "unclear" and reply(p, "b-2")["bulk"] is False
