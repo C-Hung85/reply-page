@@ -38,6 +38,12 @@ button {
   min-height: 44px; padding: 6px 14px; border: 1px solid var(--line); border-radius: 8px;
   background: var(--card); cursor: pointer;
 }
+.warn { background: var(--warn-bg); color: var(--warn-fg); padding: 8px 10px; border-radius: 8px; margin: 8px 0; }
+.warn[hidden] { display: none; }
+#rp-export-text { width: 100%; min-height: 140px; font-family: ui-monospace, Consolas, monospace; font-size: .85rem; }
+#rp-export-text[hidden] { display: none; }
+#rp-import-report ul { margin: 4px 0; padding-left: 1.4em; }
+#rp-import-report .rp-report-head { font-weight: 600; margin: 6px 0 0; }
 button[aria-pressed="true"] { background: var(--accent); color: var(--accent-fg); border-color: var(--accent); }
 button:focus-visible, input:focus-visible, textarea:focus-visible { outline: 3px solid var(--accent); outline-offset: 1px; }
 input[type=text] { min-height: 44px; padding: 6px 10px; border: 1px solid var(--line); border-radius: 8px; background: var(--card); }
@@ -81,6 +87,17 @@ summary { cursor: pointer; min-height: 32px; padding: 4px 0; }
   <p id="rp-intro" class="intro"></p>
   <p id="rp-contact" class="contact"></p>
   <div class="bar"><span id="rp-status"></span><span id="rp-progress"></span><span id="rp-who"></span></div>
+  <p id="rp-warn" class="warn" role="alert" hidden></p>
+  <div id="rp-tools" class="bar">
+    <button id="rp-export" type="button"></button>
+    <button id="rp-copy" type="button"></button>
+    <button id="rp-show" type="button"></button>
+    <label id="rp-import-label"></label>
+    <input id="rp-import" type="file" accept=".json,application/json">
+    <span id="rp-tool-msg"></span>
+  </div>
+  <textarea id="rp-export-text" readonly hidden></textarea>
+  <div id="rp-import-report" aria-live="polite"></div>
   <div id="rp-identity" hidden>
     <label for="rp-name"></label>
     <input id="rp-name" type="text" data-field="name" maxlength="100" autocomplete="off">
@@ -99,7 +116,33 @@ summary { cursor: pointer; min-height: 32px; padding: 4px 0; }
   var STR = {
     round: function (n) { return "第 " + n + " 輪"; },
     decider: function (s) { return "決定者：" + s; },
-    storage: "存在：本頁（尚未連接儲存）",
+    storageUnexported: "存在：只存在這台電腦，尚未匯出",
+    storageExported: function (t) { return "存在：只存在這台電腦，已匯出（" + t + "）"; },
+    noStorage: "這台電腦無法暫存，關掉頁面就會遺失，請隨時匯出或複製",
+    exportBtn: "下載回覆檔", copyBtn: "複製全文", showBtn: "顯示全文", hideBtn: "收起全文",
+    importLabel: "匯入先前的回覆檔",
+    copied: "已複製", copyFailed: "無法自動複製，請從「顯示全文」手動複製",
+    importDone: function (n) { return "已載入 " + n + " 項"; },
+    importSkipped: function (n) { return "略過 " + n + " 項："; },
+    importFail: function (s) { return "無法匯入：" + s; },
+    importStale: function (id) { return id + "：題目已更新，已載入但需重新回覆"; },
+    errTooBig: "檔案超過 2 MB 上限",
+    errNotJson: "不是有效的 JSON",
+    errNotObject: "最外層必須是物件",
+    errFormat: function (v) { return "format 必須是 reply-page/1，目前是 " + String(v).slice(0, 40); },
+    errPage: function (a, b) { return "page 不符：檔案是「" + String(a).slice(0, 60) + "」，這個頁面是「" + b + "」"; },
+    errRound: function (a, b) { return "round 不符：檔案是 " + String(a).slice(0, 20) + "，這個頁面是 " + b; },
+    errReplies: "replies 必須是物件",
+    errName: "姓名必須是文字且不超過 100 字",
+    skUnknown: function (id) { return id + "：未知的項目 id，已略過"; },
+    skNotObj: function (id) { return id + "：回覆不是物件，已略過"; },
+    skChoice: function (id, c) { return id + "：不允許的 choice「" + String(c).slice(0, 40) + "」，已略過"; },
+    skNote: function (id) { return id + "：note 不是文字或超過 10000 字，已略過"; },
+    skHash: function (id) { return id + "：hash 不是 16 位小寫十六進位，已略過"; },
+    skAnsObj: function (id) { return id + "：answers 不是物件，已略過 answers"; },
+    skAnsKey: function (id, k) { return id + "：不允許的 answers 鍵「" + String(k).slice(0, 40) + "」，已略過"; },
+    skAnsBad: function (id, k) { return id + "：answers." + k + " 格式或長度不符，已略過"; },
+    skLink: function (id, k) { return id + "：answers." + k + " 有不合規定的連結，已移除"; },
     progress: function (done, total) { return "已回覆 " + done + " / " + total; },
     groupCount: function (done, total) { return done + " / " + total + " 已回覆"; },
     otherGroup: "其他",
@@ -237,6 +280,7 @@ summary { cursor: pointer; min-height: 32px; padding: 4px 0; }
     RP.state[id] = next;
     updateCard(id);
     updateSummary();
+    persist(id);
   };
 
   // ===== 6. 畫面 =====
@@ -446,7 +490,6 @@ summary { cursor: pointer; min-height: 32px; padding: 4px 0; }
     if (p.decider) contact.push(STR.decider(p.decider));
     if (p.contact) contact.push(p.contact);
     document.getElementById("rp-contact").textContent = contact.join("　");
-    document.getElementById("rp-status").textContent = STR.storage;
     var f = document.getElementById("rp-filters");
     ["all", "open", "discuss", "unclear"].forEach(function (k) {
       var b = el("button", { type: "button", "data-filter": k, "aria-pressed": k === filter ? "true" : "false", text: STR.filters[k] });
@@ -539,11 +582,239 @@ summary { cursor: pointer; min-height: 32px; padding: 4px 0; }
     renderIdentity();
   }
 
-  // ===== 9. 啟動 =====
+  // ===== 9. 回覆檢查（匯入與讀回暫存共用；規則同 rp_replies.validate_reply）=====
+  var LIM = { file: 2 * 1024 * 1024, text: 10000, links: 50, link: 2000, name: 100 };
+  var OWN = { approve: ["approve", "keep"], choose: ["none"], supply: ["skip"] };
+  function has(o, k) { return Object.prototype.hasOwnProperty.call(o, k); }
+  function allowedChoice(it, c) {
+    if (typeof c !== "string") return false;
+    if (c === "" || COMMON.indexOf(c) >= 0) return true;
+    if (OWN[it.type] && OWN[it.type].indexOf(c) >= 0) return true;
+    return it.type === "choose" && c.indexOf("opt:") === 0 &&
+      (it.options || []).some(function (o) { return o.id === c.slice(4); });
+  }
+  // 回傳 { error, replies, skipped, stale }；replies 是不繼承原型的物件
+  function checkReplyFile(data) {
+    var page = window.RP.page;
+    if (!data || typeof data !== "object" || Array.isArray(data)) return { error: STR.errNotObject };
+    if (data.format !== "reply-page/1") return { error: STR.errFormat(data.format) };
+    if (data.page !== page.id) return { error: STR.errPage(data.page, page.id) };
+    if (data.round !== page.round) return { error: STR.errRound(data.round, page.round) };
+    if (data.by !== undefined && (typeof data.by !== "string" || data.by.length > LIM.name)) return { error: STR.errName };
+    if (!data.replies || typeof data.replies !== "object" || Array.isArray(data.replies)) return { error: STR.errReplies };
+    var out = Object.create(null), skipped = [], stale = [];
+    Object.keys(data.replies).forEach(function (id) {
+      if (!has(itemById, id)) { skipped.push(STR.skUnknown(id)); return; }
+      var it = itemById[id], e = data.replies[id];
+      if (!e || typeof e !== "object" || Array.isArray(e)) { skipped.push(STR.skNotObj(id)); return; }
+      var choice = e.choice === undefined ? "" : e.choice;
+      if (!allowedChoice(it, choice)) { skipped.push(STR.skChoice(id, choice)); return; }
+      var note = e.note === undefined ? "" : e.note;
+      if (typeof note !== "string" || note.length > LIM.text) { skipped.push(STR.skNote(id)); return; }
+      if (typeof e.hash !== "string" || !/^[0-9a-f]{16}$/.test(e.hash)) { skipped.push(STR.skHash(id)); return; }
+      var answers = Object.create(null);
+      if (e.answers !== undefined && e.answers !== null) {
+        if (typeof e.answers !== "object" || Array.isArray(e.answers)) skipped.push(STR.skAnsObj(id));
+        else {
+          var asks = Object.create(null);
+          (it.asks || []).forEach(function (a) { asks[a.id] = a; });
+          Object.keys(e.answers).forEach(function (k) {
+            var a = asks[k], v = e.answers[k];
+            if (!a) { skipped.push(STR.skAnsKey(id, k)); return; }
+            if (a.kind === "links") {
+              if (!Array.isArray(v) || v.length > LIM.links || !v.every(function (x) { return typeof x === "string"; })) {
+                skipped.push(STR.skAnsBad(id, k)); return;
+              }
+              var keep = v.filter(function (u) { return u.length <= LIM.link && isHttps(u); });
+              if (keep.length !== v.length) skipped.push(STR.skLink(id, k));
+              answers[k] = keep;
+            } else if (typeof v !== "string" || v.length > LIM.text) skipped.push(STR.skAnsBad(id, k));
+            else answers[k] = v;
+          });
+        }
+      }
+      var plain = {};
+      Object.keys(answers).forEach(function (k) { plain[k] = answers[k]; });
+      out[id] = {
+        choice: choice, note: note, answers: plain, hash: e.hash,
+        at: typeof e.at === "string" && e.at.length <= 64 ? e.at : "",
+        bulk: e.bulk === true
+      };
+      if (e.hash !== it.hash) stale.push(id);
+    });
+    return { replies: out, skipped: skipped, stale: stale };
+  }
+
+  // ===== 10. 儲存 =====
+  // Store 介面：{ kind: "artifact"|"server"|"local", loadAll(): Promise<{id: Reply}>,
+  //   put(id, reply): Promise<void>, remove(id): Promise<void>, subscribe(cb): void }
+  // ArtifactStore（Artifact 資料庫）以同一介面加入；ServerStore（本地 server）第一版不實作，
+  // 之後同樣實作這個介面，並在 pickStore() 加一個判斷即可。
+  var STORE_KEY = "reply-page:" + data.page.id + ":r" + data.page.round;
+  function LocalStore(key) {
+    var mem = Object.create(null), loaded = false;
+    function flush() { localStorage.setItem(key, JSON.stringify(mem)); }
+    return {
+      kind: "local",
+      probe: function () {
+        try { localStorage.setItem("reply-page:probe", "1"); localStorage.removeItem("reply-page:probe"); return true; }
+        catch (e) { return false; }
+      },
+      loadAll: function () {
+        var raw = null;
+        try { raw = JSON.parse(localStorage.getItem(key) || "null"); } catch (e) { raw = null; }
+        var res = raw && typeof raw === "object" && !Array.isArray(raw)
+          ? checkReplyFile({ format: "reply-page/1", page: data.page.id, round: data.page.round, replies: raw })
+          : null;
+        if (res && res.replies) Object.keys(res.replies).forEach(function (id) { mem[id] = res.replies[id]; });
+        loaded = true;
+        var plain = {};
+        Object.keys(mem).forEach(function (id) { plain[id] = mem[id]; });
+        return Promise.resolve(plain);
+      },
+      put: function (id, r) {
+        mem[id] = r;
+        try { flush(); return Promise.resolve(); } catch (e) { return Promise.reject(e); }
+      },
+      remove: function (id) {
+        delete mem[id];
+        try { flush(); return Promise.resolve(); } catch (e) { return Promise.reject(e); }
+      },
+      subscribe: function () { /* 瀏覽器暫存沒有外部變動來源 */ }
+    };
+  }
+  function pickStore() { return LocalStore(STORE_KEY); }
+
+  var store = null, dirty = false, exportedAt = "", storageBroken = false;
+  function updateStatus() {
+    document.getElementById("rp-status").textContent =
+      !dirty && exportedAt ? STR.storageExported(new Date(exportedAt).toLocaleString()) : STR.storageUnexported;
+    var w = document.getElementById("rp-warn");
+    w.hidden = !storageBroken;
+    w.textContent = storageBroken ? STR.noStorage : "";
+  }
+  function storeFailed() { storageBroken = true; updateStatus(); }
+  function persist(id) {
+    dirty = true;
+    updateStatus();
+    var r = RP.state[id];
+    var p = hasContent(r) ? store.put(id, r) : store.remove(id);
+    p.catch(storeFailed);
+  }
+  function persistAll() {
+    items.forEach(function (it) { if (RP.state[it.id]) persist(it.id); });
+  }
+
+  // ===== 11. 匯出與匯入 =====
+  function buildExport() {
+    var replies = {};
+    items.forEach(function (it) {
+      var r = RP.state[it.id];
+      if (hasContent(r)) {
+        replies[it.id] = { choice: r.choice, note: r.note, answers: r.answers, hash: r.hash, at: r.at || "", bulk: !!r.bulk };
+      }
+    });
+    return {
+      format: "reply-page/1", page: data.page.id, round: data.page.round,
+      by: RP.identity.by, respondent_id: RP.identity.respondent_id, source: "file",
+      exported_at: new Date().toISOString(), replies: replies
+    };
+  }
+  function exportText() { return JSON.stringify(buildExport(), null, 2) + "\n"; }
+  function markExported() { dirty = false; exportedAt = new Date().toISOString(); updateStatus(); }
+  function toolMsg(t) { document.getElementById("rp-tool-msg").textContent = t; }
+
+  function renderReport(head, lines) {
+    var box = document.getElementById("rp-import-report");
+    box.textContent = "";
+    box.appendChild(el("p", { class: "rp-report-head", text: head }));
+    if (lines.length) {
+      var ul = el("ul");
+      lines.forEach(function (t) { ul.appendChild(el("li", { text: t })); });
+      box.appendChild(ul);
+    }
+  }
+  function importText(text, size) {
+    if (size > LIM.file) { renderReport(STR.importFail(STR.errTooBig), []); return; }
+    var parsed;
+    try { parsed = JSON.parse(text); } catch (e) { renderReport(STR.importFail(STR.errNotJson), []); return; }
+    var res = checkReplyFile(parsed);
+    if (res.error) { renderReport(STR.importFail(res.error), []); return; }
+    var ids = Object.keys(res.replies);
+    ids.forEach(function (id) { RP.state[id] = res.replies[id]; });
+    ids.forEach(function (id) { persist(id); });
+    RP.refresh();
+    var lines = res.skipped.slice();
+    res.stale.forEach(function (id) { lines.push(STR.importStale(id)); });
+    renderReport(STR.importDone(ids.length) + (res.skipped.length ? "；" + STR.importSkipped(res.skipped.length).replace(/：$/, "") : ""), lines);
+  }
+  function initTools() {
+    var $ = function (id) { return document.getElementById(id); };
+    $("rp-export").textContent = STR.exportBtn;
+    $("rp-copy").textContent = STR.copyBtn;
+    $("rp-show").textContent = STR.showBtn;
+    $("rp-import-label").textContent = STR.importLabel;
+    $("rp-import-label").setAttribute("for", "rp-import");
+    $("rp-export").addEventListener("click", function () {
+      var rid = RP.identity.respondent_id || "";
+      var blob = new Blob([exportText()], { type: "application/json" });
+      var url = URL.createObjectURL(blob);
+      var a = el("a", { href: url, download: data.page.id + "-r" + data.page.round + "-" + rid.slice(0, 8) + ".json" });
+      document.body.appendChild(a);
+      a.click();
+      document.body.removeChild(a);
+      setTimeout(function () { URL.revokeObjectURL(url); }, 10000);
+      markExported();
+    });
+    $("rp-copy").addEventListener("click", function () {
+      var t = exportText();
+      function fallback() {
+        var ta = $("rp-export-text");
+        ta.hidden = false; ta.value = t; ta.select();
+        var ok = false;
+        try { ok = document.execCommand("copy"); } catch (e) { ok = false; }
+        toolMsg(ok ? STR.copied : STR.copyFailed);
+        if (ok) markExported();
+      }
+      if (navigator.clipboard && navigator.clipboard.writeText) {
+        navigator.clipboard.writeText(t).then(function () { toolMsg(STR.copied); markExported(); }, fallback);
+      } else fallback();
+    });
+    $("rp-show").addEventListener("click", function () {
+      var ta = $("rp-export-text");
+      ta.hidden = !ta.hidden;
+      if (!ta.hidden) { ta.value = exportText(); markExported(); }
+      $("rp-show").textContent = ta.hidden ? STR.showBtn : STR.hideBtn;
+    });
+    $("rp-import").addEventListener("change", function (e) {
+      var f = e.target.files && e.target.files[0];
+      if (!f) return;
+      if (f.size > LIM.file) { renderReport(STR.importFail(STR.errTooBig), []); e.target.value = ""; return; }
+      f.text().then(function (t) { importText(t, f.size); e.target.value = ""; });
+    });
+  }
+
+  // ===== 12. 啟動 =====
+  RP.page = data.page;
   renderHeader();
   renderGroups();
   initIdentity();
-  RP.refresh();
+  initTools();
+  store = pickStore();
+  if (!store.probe()) storageBroken = true;
+  updateStatus();
+  store.loadAll().then(function (all) {
+    Object.keys(all).forEach(function (id) { if (!RP.state[id]) RP.state[id] = all[id]; });
+    RP.refresh();
+  });
+  document.addEventListener("visibilitychange", function () {
+    if (document.visibilityState === "hidden") persistAll();
+  });
+  window.addEventListener("beforeunload", function (e) {
+    if (!dirty || !items.some(function (it) { return hasContent(RP.state[it.id]); })) return;
+    e.preventDefault();
+    e.returnValue = "";
+  });
 })();
 </script>
 </body>

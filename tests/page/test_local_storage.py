@@ -1,0 +1,183 @@
+import json
+import shutil
+
+import pytest
+
+pytestmark = pytest.mark.page
+
+
+def hashes(p):
+    return p.evaluate("Object.fromEntries(RP.items.map(i => [i.id, i.hash]))")
+
+
+def card(p, iid):
+    return p.locator(f'article.card[data-id="{iid}"]')
+
+
+def reply_file(p, replies, **over):
+    h = hashes(p)
+    data = {
+        "format": "reply-page/1", "page": "demo-check", "round": 1,
+        "by": "王老師", "respondent_id": "b7e1c0a4f2d94e3a", "source": "file",
+        "replies": {},
+    }
+    for iid, r in replies.items():
+        e = {"choice": "", "note": "", "answers": {}, "hash": h.get(iid, "0" * 16),
+             "at": "2026-12-21T09:58:00Z", "bulk": False}
+        e.update(r)
+        data["replies"][iid] = e
+    data.update(over)
+    return data
+
+
+def upload(p, data):
+    raw = data if isinstance(data, bytes) else json.dumps(data, ensure_ascii=False).encode("utf-8")
+    p.evaluate("document.getElementById('rp-import-report').textContent = ''")
+    p.set_input_files("#rp-import", {"name": "r.json", "mimeType": "application/json", "buffer": raw})
+    p.wait_for_function("document.getElementById('rp-import-report').textContent.trim() !== ''")
+
+
+def test_reply_persists_across_reload(browser_page, page_html):
+    p = browser_page
+    p.goto(page_html)
+    c = card(p, "a-1")
+    c.locator('button[data-choice="approve"]').click()
+    c.locator('textarea[data-field="note"]').fill("備註一")  # 不離開欄位
+    p.goto(page_html)
+    c = card(p, "a-1")
+    assert c.locator('button[data-choice="approve"]').get_attribute("aria-pressed") == "true"
+    assert c.locator('textarea[data-field="note"]').input_value() == "備註一"
+    assert c.get_attribute("data-state") == "answered"
+
+
+def test_status_shows_unexported_then_exported(browser_page, page_html):
+    p = browser_page
+    p.goto(page_html)
+    card(p, "a-1").locator('button[data-choice="approve"]').click()
+    assert "尚未匯出" in p.locator("#rp-status").inner_text()
+    with p.expect_download():
+        p.click("#rp-export")
+    assert "已匯出" in p.locator("#rp-status").inner_text()
+    assert "尚未匯出" not in p.locator("#rp-status").inner_text()
+    card(p, "a-2").locator('button[data-choice="keep"]').click()
+    assert "尚未匯出" in p.locator("#rp-status").inner_text()
+
+
+def test_export_file_matches_schema(browser_page, page_html):
+    p = browser_page
+    p.goto(page_html)
+    card(p, "a-1").locator('button[data-choice="approve"]').click()
+    card(p, "c-1").locator('button[data-choice="opt:merge"]').click()
+    card(p, "a-2").locator('button[data-choice="keep"]').click()
+    card(p, "a-2").locator('button[data-choice="keep"]').click()  # 取消：不應匯出
+    with p.expect_download() as d:
+        p.click("#rp-export")
+    dl = d.value
+    rid = p.evaluate("RP.identity.respondent_id")
+    assert dl.suggested_filename == f"demo-check-r1-{rid[:8]}.json"
+    data = json.loads(open(dl.path(), encoding="utf-8").read())
+    assert data["format"] == "reply-page/1"
+    assert data["page"] == "demo-check" and data["round"] == 1
+    assert data["source"] == "file"
+    assert data["respondent_id"] == rid
+    assert "by" in data and "exported_at" in data
+    assert set(data["replies"]) == {"a-1", "c-1"}
+    h = hashes(p)
+    for iid, r in data["replies"].items():
+        assert r["hash"] == h[iid]
+        assert set(r) >= {"choice", "note", "answers", "hash", "at", "bulk"}
+    assert data["replies"]["c-1"]["choice"] == "opt:merge"
+
+
+def test_storage_unavailable_warns_and_copy_works(browser_page, page_html):
+    p = browser_page
+    p.add_init_script(
+        "Storage.prototype.setItem = function () { throw new Error('denied'); };")
+    p.goto(page_html)
+    assert "無法暫存" in p.locator("#rp-header").inner_text()
+    card(p, "a-1").locator('button[data-choice="approve"]').click()
+    assert card(p, "a-1").get_attribute("data-state") == "answered"
+    p.click("#rp-show")
+    data = json.loads(p.locator("#rp-export-text").input_value())
+    assert data["replies"]["a-1"]["choice"] == "approve"
+    assert p.locator("#rp-copy").count() == 1
+
+
+def test_import_restores_and_reports(browser_page, page_html):
+    p = browser_page
+    p.goto(page_html)
+    f = reply_file(p, {"a-1": {"choice": "approve", "note": "匯入備註"},
+                       "c-1": {"choice": "opt:nope"}})
+    f["replies"]["zzz"] = dict(f["replies"]["a-1"])
+    upload(p, f)
+    assert card(p, "a-1").get_attribute("data-state") == "answered"
+    assert card(p, "a-1").locator('textarea[data-field="note"]').input_value() == "匯入備註"
+    assert card(p, "c-1").get_attribute("data-state") == "open"
+    report = p.locator("#rp-import-report").inner_text()
+    assert "zzz" in report and "c-1" in report
+    assert p.locator("#rp-import-report li").count() >= 2
+    # 匯入後會存進暫存
+    p.reload()
+    assert card(p, "a-1").get_attribute("data-state") == "answered"
+
+
+def test_import_rejects_other_page(browser_page, page_html):
+    p = browser_page
+    p.goto(page_html)
+    f = reply_file(p, {"a-1": {"choice": "approve"}}, page="other-page")
+    upload(p, f)
+    assert card(p, "a-1").get_attribute("data-state") == "open"
+    assert "other-page" in p.locator("#rp-import-report").inner_text()
+    upload(p, b"not json")
+    assert card(p, "a-1").get_attribute("data-state") == "open"
+    assert p.locator("#rp-import-report").inner_text().strip() != ""
+
+
+def test_import_validates_answers_and_limits(browser_page, page_html):
+    p = browser_page
+    p.goto(page_html)
+    f = reply_file(p, {
+        "s-1": {"choice": "","answers": {
+            "img": ["https://ok.example/a.png", "javascript:alert(1)"],
+            "credit": "x" * 10001, "evil": "z"}},
+        "a-1": {"choice": "approve", "note": "y" * 10001},
+        "a-2": {"choice": "keep", "hash": "ABC"},
+    })
+    f["replies"]["__proto__"] = {"choice": "approve"}
+    upload(p, f)
+    ans = p.evaluate("RP.state['s-1'] && RP.state['s-1'].answers")
+    assert ans == {"img": ["https://ok.example/a.png"]}
+    assert p.evaluate("RP.state['a-1']") is None
+    assert p.evaluate("RP.state['a-2']") is None
+    assert p.evaluate("({}).choice") is None
+    assert "hash" in p.locator("#rp-import-report").inner_text()
+
+
+def test_stale_reply_not_counted(browser_page, page_html):
+    p = browser_page
+    p.goto(page_html)
+    before = p.locator("#rp-progress").inner_text()
+    upload(p, reply_file(p, {"a-1": {"choice": "approve", "hash": "0123456789abcdef"}}))
+    c = card(p, "a-1")
+    assert c.get_attribute("data-state") == "stale"
+    assert "題目已更新" in c.inner_text()
+    assert p.locator("#rp-progress").inner_text() == before
+
+
+def test_keys_scoped_by_page_and_round(browser_page, tmp_page, tmp_path, build_url):
+    p = browser_page
+    other = tmp_path / "page2"
+    shutil.copytree(tmp_page, other)
+    d = json.loads((other / "items.json").read_text(encoding="utf-8"))
+    d["page"]["id"] = "other-check"
+    (other / "items.json").write_text(json.dumps(d, ensure_ascii=False), encoding="utf-8")
+    url1, url2 = build_url(tmp_page), build_url(other)
+    p.goto(url1)
+    card(p, "a-1").locator('button[data-choice="approve"]').click()
+    p.goto(url2)
+    assert card(p, "a-1").get_attribute("data-state") == "open"
+    card(p, "a-1").locator('button[data-choice="keep"]').click()
+    p.goto(url1)
+    assert card(p, "a-1").locator('button[data-choice="approve"]').get_attribute("aria-pressed") == "true"
+    keys = p.evaluate("Object.keys(localStorage).sort()")
+    assert "reply-page:demo-check:r1" in keys and "reply-page:other-check:r1" in keys
