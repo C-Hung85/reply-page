@@ -12,19 +12,17 @@ def _first_line(e: Exception) -> str:
 
 
 def launch_edge(chromium):
-    """先用 channel="msedge"，不行再用 EDGE_PATH；兩者都不行時 skip。"""
+    """先用 channel="msedge"，不行再用 EDGE_PATH。
+
+    只有「channel 啟動失敗而且 EDGE_PATH 不存在」才 skip；Edge 有裝卻啟動失敗是真的問題，照樣丟出錯誤。
+    """
     try:
         return chromium.launch(channel="msedge", headless=True)
     except Exception as e:
-        reasons = [f'channel="msedge" 無法啟動（{_first_line(e)}）']
+        reason = f'channel="msedge" 無法啟動（{_first_line(e)}）'
     if EDGE_PATH.exists():
-        try:
-            return chromium.launch(executable_path=str(EDGE_PATH), headless=True)
-        except Exception as e:
-            reasons.append(f"{EDGE_PATH} 無法啟動（{_first_line(e)}）")
-    else:
-        reasons.append(f"{EDGE_PATH} 不存在")
-    pytest.skip("找不到可用的 Edge，略過頁面測試：" + "；".join(reasons))
+        return chromium.launch(executable_path=str(EDGE_PATH), headless=True)
+    pytest.skip(f"找不到 Edge，略過頁面測試：{reason}；{EDGE_PATH} 不存在")
 
 
 def need_uv() -> None:

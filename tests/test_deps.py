@@ -44,3 +44,16 @@ def test_need_uv_skips_without_uv(monkeypatch):
 def test_need_uv_passes_with_uv(monkeypatch):
     monkeypatch.setattr(deps.shutil, "which", lambda name: "C:/bin/uv.exe")
     deps.need_uv()
+
+
+def test_launch_edge_reraises_when_installed_edge_fails(monkeypatch, tmp_path):
+    exe = tmp_path / "msedge.exe"
+    exe.write_bytes(b"")
+    monkeypatch.setattr(deps, "EDGE_PATH", exe)
+
+    class _BothFail:
+        def launch(self, **kw):
+            raise RuntimeError("broken " + ("channel" if "channel" in kw else "exe"))
+
+    with pytest.raises(RuntimeError, match="broken exe"):
+        deps.launch_edge(_BothFail())
