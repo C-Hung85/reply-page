@@ -87,7 +87,7 @@ def test_unknown_ids_and_choices_skipped(tmp_page, tmp_path, capsys):
     r = _reply()
     r["replies"]["nope"] = {"choice": "approve"}
     r["replies"]["a-1"]["choice"] = "opt:x"
-    r["replies"]["c-1"] = {"choice": "opt:merge", "note": "", "answers": {}, "hash": "", "at": "", "bulk": False}
+    r["replies"]["c-1"] = {"choice": "opt:merge", "note": "", "answers": {}, "hash": "0" * 16, "at": "", "bulk": False}
     assert _run(tmp_page, _write(tmp_path, r)) == 0
     out = capsys.readouterr().out
     assert "nope" in out and "a-1" in out
@@ -197,3 +197,166 @@ def test_name_collision_gets_suffix(tmp_page, monkeypatch):
     assert p2.name == "r1-abcd1234-file-deadbeef-2.json"
     assert write_reply(tmp_page, r2) is None
     assert json.loads(p1.read_text(encoding="utf-8"))["by"] == "王老師"
+
+
+def _saved(page):
+    return json.loads(_files(page)[0].read_text(encoding="utf-8"))
+
+
+def test_bad_hash_skipped(tmp_page, tmp_path, capsys):
+    build_page(tmp_page)
+    r = _reply()
+    r["replies"]["a-1"]["hash"] = "ZZ"
+    r["replies"]["s-1"]["hash"] = 5
+    r["replies"]["c-1"] = {"choice": "none", "note": "", "answers": {}, "hash": "A" * 16, "at": "", "bulk": False}
+    assert _run(tmp_page, _write(tmp_path, r)) == 0
+    out = capsys.readouterr().out
+    assert "a-1" in out and "s-1" in out and "c-1" in out and "hash" in out
+    assert _saved(tmp_page)["replies"] == {}
+
+
+def test_text_and_link_limits(tmp_page, tmp_path, capsys):
+    build_page(tmp_page)
+    r = _reply()
+    r["replies"]["a-1"]["note"] = "x" * 10_001
+    r["replies"]["s-1"]["answers"] = {"img": ["https://e.com/" + "a" * 2000], "credit": "y" * 10_001}
+    r["replies"]["c-1"] = {"choice": "none", "note": "z" * 10_000, "answers": {},
+                           "hash": "0" * 16, "at": "", "bulk": False}
+    assert _run(tmp_page, _write(tmp_path, r)) == 0
+    saved = _saved(tmp_page)["replies"]
+    assert "a-1" not in saved
+    assert saved["s-1"]["answers"] == {"img": []}
+    assert len(saved["c-1"]["note"]) == 10_000
+    r2 = _reply()
+    r2["replies"]["s-1"]["answers"] = {"img": [f"https://e.com/{i}" for i in range(51)]}
+    assert _run(tmp_page, _write(tmp_path, r2, "two.json")) == 0
+    ok = _reply()
+    ok["replies"]["s-1"]["answers"] = {"img": [f"https://e.com/{i}" for i in range(50)]}
+    assert _run(tmp_page, _write(tmp_path, ok, "three.json")) == 0
+    out = capsys.readouterr().out
+    assert "超過" in out
+
+
+def test_name_and_respondent_id_limits(tmp_page, tmp_path):
+    build_page(tmp_page)
+    assert _run(tmp_page, _write(tmp_path, _reply(by="x" * 101))) == 1
+    assert _run(tmp_page, _write(tmp_path, _reply(respondent_id="a" * 101), "b.json")) == 1
+    assert _run(tmp_page, _write(tmp_path, _reply(by=5), "c.json")) == 1
+    assert _files(tmp_page) == []
+    assert _run(tmp_page, _write(tmp_path, _reply(by="x" * 100), "d.json")) == 0
+
+
+def test_non_string_choice_note_and_answers(tmp_page, tmp_path, capsys):
+    build_page(tmp_page)
+    r = _reply()
+    r["replies"]["a-1"]["choice"] = ["approve"]
+    r["replies"]["s-1"]["note"] = {"x": 1}
+    r["replies"]["c-1"] = {"choice": "none", "note": "", "answers": [1], "hash": "0" * 16, "at": "", "bulk": False}
+    r["replies"]["a-2"] = {"choice": "keep", "note": "", "answers": {"k": "v"}, "hash": "1" * 16}
+    assert _run(tmp_page, _write(tmp_path, r)) == 0
+    saved = _saved(tmp_page)["replies"]
+    assert set(saved) == {"c-1", "a-2"}
+    assert saved["c-1"]["answers"] == {} and saved["a-2"]["answers"] == {}
+    assert "answers" in capsys.readouterr().out
+
+
+def test_oversize_db_export_rejected(tmp_page, tmp_path):
+    build_page(tmp_page)
+    line = (FIXTURES / "dblist_sample.jsonl").read_text(encoding="utf-8").splitlines()[0]
+    p = tmp_path / "big.jsonl"
+    p.write_text(line + "\n" + " " * (2 * 1024 * 1024), encoding="utf-8")
+    assert _run(tmp_page, p) == 1
+    assert _files(tmp_page) == []
+
+
+def test_db_doc_without_tilde_and_name_fallback(tmp_page, tmp_path, capsys):
+    build_page(tmp_page)
+    docs = [
+        {"id": "a-1", "data": {"choice": "approve", "by": "甲", "respondent_id": "r1"}},
+        {"id": "a-1~aaaa1111", "data": {"choice": "approve", "hash": "1" * 16, "by": " Ａｌｉｃｅ ",
+                                         "at": "2026-01-01T00:00:00Z"}},
+        {"id": "a-2~bbbb2222", "data": {"choice": "keep", "hash": "2" * 16, "by": "alice",
+                                         "at": "2026-01-02T00:00:00Z"}},
+    ]
+    p = tmp_path / "d.jsonl"
+    p.write_text("\n".join(json.dumps(d, ensure_ascii=False) for d in docs), encoding="utf-8")
+    assert _run(tmp_page, p) == 0
+    assert "a-1：文件 id 沒有 ~" in capsys.readouterr().out
+    files = _files(tmp_page)
+    assert len(files) == 1 and files[0].name.startswith("r1-anon-artifact-")
+    assert set(_saved(tmp_page)["replies"]) == {"a-1", "a-2"}
+    assert _saved(tmp_page)["by"] == "alice"
+
+
+def test_db_round_option(tmp_page, tmp_path):
+    build_page(tmp_page)
+    data = json.loads((tmp_page / "items.json").read_text(encoding="utf-8"))
+    data["page"]["round"] = 2
+    (tmp_page / "items.json").write_text(json.dumps(data, ensure_ascii=False), encoding="utf-8")
+    build_page(tmp_page)
+    fx = FIXTURES / "dblist_sample.jsonl"
+    assert _run(tmp_page, fx, extra=["--round", "1"]) == 0
+    assert len(_files(tmp_page, 1)) == 2 and _files(tmp_page, 2) == []
+    assert _run(tmp_page, fx) == 0
+    assert len(_files(tmp_page, 2)) == 2
+    assert _run(tmp_page, fx, extra=["--round", "9"]) == 1
+
+
+def test_reply_file_source_forced_to_file(tmp_page, tmp_path):
+    build_page(tmp_page)
+    assert _run(tmp_page, _write(tmp_path, _reply(source="artifact"))) == 0
+    assert _saved(tmp_page)["source"] == "file"
+    assert "-file-" in _files(tmp_page)[0].name
+
+
+def test_deeply_nested_json_rejected(tmp_page, tmp_path):
+    build_page(tmp_page)
+    p = tmp_path / "deep.json"
+    p.write_text("[" * 100000, encoding="utf-8")
+    assert _run(tmp_page, p) == 1
+    q = tmp_path / "deep.jsonl"
+    q.write_text('{"id":"a~b","data":' + "[" * 100000 + "\n", encoding="utf-8")
+    assert _run(tmp_page, q) == 1
+
+
+def test_tmp_removed_when_write_fails(tmp_page, monkeypatch, capsys):
+    build_page(tmp_page)
+
+    def boom(*a, **k):
+        raise OSError("disk")
+
+    monkeypatch.setattr(rp_replies.os, "replace", boom)
+    with pytest.raises(OSError):
+        write_reply(tmp_page, _reply())
+    assert list((tmp_page / "replies" / "r1").iterdir()) == []
+
+
+def test_store_oserror_is_reported_not_traceback(tmp_page, tmp_path, monkeypatch, capsys):
+    build_page(tmp_page)
+
+    def boom(*a, **k):
+        raise OSError("disk")
+
+    monkeypatch.setattr(rp_replies.os, "replace", boom)
+    assert _run(tmp_page, FIXTURES / "dblist_sample.jsonl") == 1
+    assert "拒絕" in capsys.readouterr().err
+    assert _run(tmp_page, _write(tmp_path, _reply())) == 1
+
+
+def test_size_check_direct_with_valid_json():
+    ok = json.dumps(_reply()).encode("utf-8")
+    assert parse_reply_file(ok)["page"] == "demo-check"
+    with pytest.raises(ReplyError, match="MB"):
+        parse_reply_file(ok + b" " * (2 * 1024 * 1024))
+    line = (FIXTURES / "dblist_sample.jsonl").read_bytes()
+    with pytest.raises(ReplyError, match="MB"):
+        rp_replies.parse_db_export(line + b" " * (2 * 1024 * 1024), "demo-check", 1)
+
+
+def test_db_grouping_skips_unknown_ids_directly():
+    raw = (FIXTURES / "dblist_sample.jsonl").read_bytes() + (
+        b'{"id":"ghost~b7e1c0a4","data":{"choice":"approve","by":"x","respondent_id":"b7e1c0a4f2d94e3a"}}\n')
+    skipped = []
+    out = rp_replies.parse_db_export(raw, "demo-check", 1, {"a-1", "c-1"}, skipped)
+    assert all("ghost" not in r["replies"] for r in out)
+    assert any("ghost" in s for s in skipped)

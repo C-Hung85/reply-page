@@ -28,7 +28,7 @@ def load_snapshot(page_dir: Path, round_: int) -> dict:
     path = Path(page_dir) / "rounds" / f"r{round_}" / "items.json"
     try:
         data = json.loads(path.read_text(encoding="utf-8"))
-    except (OSError, ValueError) as e:
+    except (OSError, ValueError, RecursionError) as e:
         raise ReplyError(f"找不到第 {round_} 輪的快照（{path}）：{e}")
     if not isinstance(data, dict):
         raise ReplyError(f"第 {round_} 輪的快照格式不正確")
@@ -44,7 +44,7 @@ def parse_reply_file(raw: bytes) -> dict:
     _check_size(raw)
     try:
         data = json.loads(raw.decode("utf-8-sig"))
-    except (UnicodeDecodeError, ValueError) as e:
+    except (UnicodeDecodeError, ValueError, RecursionError) as e:
         raise ReplyError(f"不是有效的 JSON：{e}")
     if not isinstance(data, dict):
         raise ReplyError("最外層必須是物件")
@@ -73,7 +73,7 @@ def db_lines(raw: bytes) -> list[dict]:
             continue
         try:
             obj = json.loads(line)
-        except ValueError as e:
+        except (ValueError, RecursionError) as e:
             raise ReplyError(f"第 {n} 行不是有效的 JSON：{e}")
         if not isinstance(obj, dict):
             raise ReplyError(f"第 {n} 行不是物件")
@@ -199,9 +199,12 @@ def validate_reply(reply: dict, snapshot: dict) -> tuple[dict, list[str]]:
             continue
         answers = _clean_answers(item, e.get("answers"), iid, skipped)
         h, at, bulk = e.get("hash", ""), e.get("at", ""), e.get("bulk", False)
+        if not isinstance(h, str) or not re.fullmatch(r"[0-9a-f]{16}", h):
+            skipped.append(f"{iid}：hash 不是 16 位小寫十六進位，已略過")
+            continue
         clean[iid] = {
             "choice": choice, "note": note, "answers": answers,
-            "hash": h if isinstance(h, str) and len(h) <= 64 else "",
+            "hash": h,
             "at": at if isinstance(at, str) and len(at) <= 64 else "",
             "bulk": bulk if isinstance(bulk, bool) else False,
         }
