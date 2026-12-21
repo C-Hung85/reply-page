@@ -181,3 +181,74 @@ def test_keys_scoped_by_page_and_round(browser_page, tmp_page, tmp_path, build_u
     assert card(p, "a-1").locator('button[data-choice="approve"]').get_attribute("aria-pressed") == "true"
     keys = p.evaluate("Object.keys(localStorage).sort()")
     assert "reply-page:demo-check:r1" in keys and "reply-page:other-check:r1" in keys
+
+
+def test_visibility_hidden_keeps_exported_status(browser_page, page_html):
+    p = browser_page
+    p.goto(page_html)
+    card(p, "a-1").locator('button[data-choice="approve"]').click()
+    with p.expect_download():
+        p.click("#rp-export")
+    p.evaluate("""() => {
+      Object.defineProperty(document, 'visibilityState', {configurable: true, get: () => 'hidden'});
+      document.dispatchEvent(new Event('visibilitychange'));
+    }""")
+    assert "已匯出" in p.locator("#rp-status").inner_text()
+    assert "尚未匯出" not in p.locator("#rp-status").inner_text()
+
+
+def test_two_tabs_do_not_erase_each_other(browser_page, page_html):
+    p = browser_page
+    q = p.context.new_page()
+    try:
+        p.goto(page_html)
+        q.goto(page_html)
+        card(p, "a-1").locator('button[data-choice="approve"]').click()
+        card(q, "a-2").locator('button[data-choice="keep"]').click()
+        p.reload()
+        assert card(p, "a-1").get_attribute("data-state") == "answered"
+        assert card(p, "a-2").get_attribute("data-state") == "answered"
+    finally:
+        q.close()
+
+
+def test_show_box_refreshes_and_does_not_mark_exported(browser_page, page_html):
+    p = browser_page
+    p.goto(page_html)
+    card(p, "a-1").locator('button[data-choice="approve"]').click()
+    p.click("#rp-show")
+    assert "尚未匯出" in p.locator("#rp-status").inner_text()
+    assert json.loads(p.locator("#rp-export-text").input_value())["replies"].keys() == {"a-1"}
+    card(p, "a-2").locator('button[data-choice="keep"]').click()
+    assert json.loads(p.locator("#rp-export-text").input_value())["replies"].keys() == {"a-1", "a-2"}
+    assert "尚未匯出" in p.locator("#rp-status").inner_text()
+
+
+def test_exported_status_survives_reload(browser_page, page_html):
+    p = browser_page
+    p.goto(page_html)
+    card(p, "a-1").locator('button[data-choice="approve"]').click()
+    with p.expect_download():
+        p.click("#rp-export")
+    p.reload()
+    assert "已匯出" in p.locator("#rp-status").inner_text()
+    card(p, "a-2").locator('button[data-choice="keep"]').click()
+    p.reload()
+    assert "尚未匯出" in p.locator("#rp-status").inner_text()
+
+
+def test_import_keeps_newer_local(browser_page, page_html):
+    p = browser_page
+    p.goto(page_html)
+    card(p, "a-1").locator('button[data-choice="keep"]').click()  # at = 現在，比檔案新
+    upload(p, reply_file(p, {"a-1": {"choice": "approve"}, "a-2": {"choice": "keep"}}))
+    assert p.evaluate("RP.state['a-1'].choice") == "keep"
+    assert p.evaluate("RP.state['a-2'].choice") == "keep"
+    assert "a-1" in p.locator("#rp-import-report").inner_text()
+
+
+def test_limits_count_code_points(browser_page, page_html):
+    p = browser_page
+    p.goto(page_html)
+    upload(p, reply_file(p, {"a-1": {"choice": "approve", "note": "😀" * 6000}}))
+    assert p.evaluate("RP.state['a-1'].note.length") == 12000  # 6000 個字元，未超過 10000

@@ -125,6 +125,7 @@ summary { cursor: pointer; min-height: 32px; padding: 4px 0; }
     importDone: function (n) { return "已載入 " + n + " 項"; },
     importSkipped: function (n) { return "略過 " + n + " 項："; },
     importFail: function (s) { return "無法匯入：" + s; },
+    importKeptLocal: function (id) { return id + "：這台電腦上的回覆比較新，已保留現有的"; },
     importStale: function (id) { return id + "：題目已更新，已載入但需重新回覆"; },
     errTooBig: "檔案超過 2 MB 上限",
     errNotJson: "不是有效的 JSON",
@@ -583,6 +584,7 @@ summary { cursor: pointer; min-height: 32px; padding: 4px 0; }
   }
 
   // ===== 9. 回覆檢查（匯入與讀回暫存共用；規則同 rp_replies.validate_reply）=====
+  function cpLen(s) { return Array.from(s).length; }
   var LIM = { file: 2 * 1024 * 1024, text: 10000, links: 50, link: 2000, name: 100 };
   var OWN = { approve: ["approve", "keep"], choose: ["none"], supply: ["skip"] };
   function has(o, k) { return Object.prototype.hasOwnProperty.call(o, k); }
@@ -600,7 +602,7 @@ summary { cursor: pointer; min-height: 32px; padding: 4px 0; }
     if (data.format !== "reply-page/1") return { error: STR.errFormat(data.format) };
     if (data.page !== page.id) return { error: STR.errPage(data.page, page.id) };
     if (data.round !== page.round) return { error: STR.errRound(data.round, page.round) };
-    if (data.by !== undefined && (typeof data.by !== "string" || data.by.length > LIM.name)) return { error: STR.errName };
+    if (data.by !== undefined && (typeof data.by !== "string" || cpLen(data.by) > LIM.name)) return { error: STR.errName };
     if (!data.replies || typeof data.replies !== "object" || Array.isArray(data.replies)) return { error: STR.errReplies };
     var out = Object.create(null), skipped = [], stale = [];
     Object.keys(data.replies).forEach(function (id) {
@@ -610,7 +612,7 @@ summary { cursor: pointer; min-height: 32px; padding: 4px 0; }
       var choice = e.choice === undefined ? "" : e.choice;
       if (!allowedChoice(it, choice)) { skipped.push(STR.skChoice(id, choice)); return; }
       var note = e.note === undefined ? "" : e.note;
-      if (typeof note !== "string" || note.length > LIM.text) { skipped.push(STR.skNote(id)); return; }
+      if (typeof note !== "string" || cpLen(note) > LIM.text) { skipped.push(STR.skNote(id)); return; }
       if (typeof e.hash !== "string" || !/^[0-9a-f]{16}$/.test(e.hash)) { skipped.push(STR.skHash(id)); return; }
       var answers = Object.create(null);
       if (e.answers !== undefined && e.answers !== null) {
@@ -625,10 +627,10 @@ summary { cursor: pointer; min-height: 32px; padding: 4px 0; }
               if (!Array.isArray(v) || v.length > LIM.links || !v.every(function (x) { return typeof x === "string"; })) {
                 skipped.push(STR.skAnsBad(id, k)); return;
               }
-              var keep = v.filter(function (u) { return u.length <= LIM.link && isHttps(u); });
+              var keep = v.filter(function (u) { return cpLen(u) <= LIM.link && isHttps(u); });
               if (keep.length !== v.length) skipped.push(STR.skLink(id, k));
               answers[k] = keep;
-            } else if (typeof v !== "string" || v.length > LIM.text) skipped.push(STR.skAnsBad(id, k));
+            } else if (typeof v !== "string" || cpLen(v) > LIM.text) skipped.push(STR.skAnsBad(id, k));
             else answers[k] = v;
           });
         }
@@ -637,7 +639,7 @@ summary { cursor: pointer; min-height: 32px; padding: 4px 0; }
       Object.keys(answers).forEach(function (k) { plain[k] = answers[k]; });
       out[id] = {
         choice: choice, note: note, answers: plain, hash: e.hash,
-        at: typeof e.at === "string" && e.at.length <= 64 ? e.at : "",
+        at: typeof e.at === "string" && cpLen(e.at) <= 64 ? e.at : "",
         bulk: e.bulk === true
       };
       if (e.hash !== it.hash) stale.push(id);
@@ -647,13 +649,28 @@ summary { cursor: pointer; min-height: 32px; padding: 4px 0; }
 
   // ===== 10. 儲存 =====
   // Store 介面：{ kind: "artifact"|"server"|"local", loadAll(): Promise<{id: Reply}>,
-  //   put(id, reply): Promise<void>, remove(id): Promise<void>, subscribe(cb): void }
+  //   put(id, reply): Promise<void>, remove(id): Promise<void>, subscribe(cb): void,
+  //   probe?(): boolean }
+  // probe 是選用的：有才呼叫，回傳 false 表示這個儲存方式現在不能寫（頁首顯示無法暫存警告）。
   // ArtifactStore（Artifact 資料庫）以同一介面加入；ServerStore（本地 server）第一版不實作，
   // 之後同樣實作這個介面，並在 pickStore() 加一個判斷即可。
   var STORE_KEY = "reply-page:" + data.page.id + ":r" + data.page.round;
+  var META_KEY = STORE_KEY + ":meta";
   function LocalStore(key) {
-    var mem = Object.create(null), loaded = false;
-    function flush() { localStorage.setItem(key, JSON.stringify(mem)); }
+    // 每次寫入都先讀目前的暫存值再改一個鍵，避免蓋掉別的分頁剛存的回覆
+    function readCur() {
+      var out = Object.create(null), raw = null;
+      try { raw = JSON.parse(localStorage.getItem(key) || "null"); } catch (e) { raw = null; }
+      if (raw && typeof raw === "object" && !Array.isArray(raw)) {
+        Object.keys(raw).forEach(function (k) { out[k] = raw[k]; });
+      }
+      return out;
+    }
+    function write(cur) {
+      var plain = {};
+      Object.keys(cur).forEach(function (k) { plain[k] = cur[k]; });
+      localStorage.setItem(key, JSON.stringify(plain));
+    }
     return {
       kind: "local",
       probe: function () {
@@ -661,24 +678,19 @@ summary { cursor: pointer; min-height: 32px; padding: 4px 0; }
         catch (e) { return false; }
       },
       loadAll: function () {
-        var raw = null;
-        try { raw = JSON.parse(localStorage.getItem(key) || "null"); } catch (e) { raw = null; }
-        var res = raw && typeof raw === "object" && !Array.isArray(raw)
-          ? checkReplyFile({ format: "reply-page/1", page: data.page.id, round: data.page.round, replies: raw })
-          : null;
-        if (res && res.replies) Object.keys(res.replies).forEach(function (id) { mem[id] = res.replies[id]; });
-        loaded = true;
-        var plain = {};
-        Object.keys(mem).forEach(function (id) { plain[id] = mem[id]; });
+        var raw = readCur(), plain = {}, rep = {};
+        Object.keys(raw).forEach(function (k) { rep[k] = raw[k]; });
+        var res = checkReplyFile({ format: "reply-page/1", page: data.page.id, round: data.page.round, replies: rep });
+        if (res.replies) Object.keys(res.replies).forEach(function (id) { plain[id] = res.replies[id]; });
         return Promise.resolve(plain);
       },
       put: function (id, r) {
-        mem[id] = r;
-        try { flush(); return Promise.resolve(); } catch (e) { return Promise.reject(e); }
+        try { var cur = readCur(); cur[id] = r; write(cur); return Promise.resolve(); }
+        catch (e) { return Promise.reject(e); }
       },
       remove: function (id) {
-        delete mem[id];
-        try { flush(); return Promise.resolve(); } catch (e) { return Promise.reject(e); }
+        try { var cur = readCur(); delete cur[id]; write(cur); return Promise.resolve(); }
+        catch (e) { return Promise.reject(e); }
       },
       subscribe: function () { /* 瀏覽器暫存沒有外部變動來源 */ }
     };
@@ -694,15 +706,25 @@ summary { cursor: pointer; min-height: 32px; padding: 4px 0; }
     w.textContent = storageBroken ? STR.noStorage : "";
   }
   function storeFailed() { storageBroken = true; updateStatus(); }
-  function persist(id) {
-    dirty = true;
-    updateStatus();
+  function refreshShown() {
+    var ta = document.getElementById("rp-export-text");
+    if (ta && !ta.hidden) ta.value = exportText();
+  }
+  // 只寫入，不動「尚未匯出」狀態
+  function write(id) {
     var r = RP.state[id];
     var p = hasContent(r) ? store.put(id, r) : store.remove(id);
     p.catch(storeFailed);
+    refreshShown();
+  }
+  // 使用者修改：標記尚未匯出並寫入
+  function persist(id) {
+    dirty = true;
+    updateStatus();
+    write(id);
   }
   function persistAll() {
-    items.forEach(function (it) { if (RP.state[it.id]) persist(it.id); });
+    items.forEach(function (it) { if (RP.state[it.id]) write(it.id); });
   }
 
   // ===== 11. 匯出與匯入 =====
@@ -721,7 +743,17 @@ summary { cursor: pointer; min-height: 32px; padding: 4px 0; }
     };
   }
   function exportText() { return JSON.stringify(buildExport(), null, 2) + "\n"; }
-  function markExported() { dirty = false; exportedAt = new Date().toISOString(); updateStatus(); }
+  function markExported() {
+    dirty = false; exportedAt = new Date().toISOString(); updateStatus();
+    try { localStorage.setItem(META_KEY, JSON.stringify({ exportedAt: exportedAt })); } catch (e) { storeFailed(); }
+  }
+  function loadMeta() {
+    try {
+      var m = JSON.parse(localStorage.getItem(META_KEY) || "null");
+      if (m && typeof m.exportedAt === "string" && m.exportedAt.length <= 64) return m.exportedAt;
+    } catch (e) { /* 沒有就當沒匯出過 */ }
+    return "";
+  }
   function toolMsg(t) { document.getElementById("rp-tool-msg").textContent = t; }
 
   function renderReport(head, lines) {
@@ -741,10 +773,18 @@ summary { cursor: pointer; min-height: 32px; padding: 4px 0; }
     var res = checkReplyFile(parsed);
     if (res.error) { renderReport(STR.importFail(res.error), []); return; }
     var ids = Object.keys(res.replies);
-    ids.forEach(function (id) { RP.state[id] = res.replies[id]; });
-    ids.forEach(function (id) { persist(id); });
+    var kept = [], applied = [];
+    ids.forEach(function (id) {
+      var cur = RP.state[id], inc = res.replies[id];
+      if (hasContent(cur) && (cur.at || "") > inc.at) { kept.push(id); return; }
+      RP.state[id] = inc;
+      applied.push(id);
+    });
+    applied.forEach(function (id) { persist(id); });
+    ids = applied;
     RP.refresh();
     var lines = res.skipped.slice();
+    kept.forEach(function (id) { lines.push(STR.importKeptLocal(id)); });
     res.stale.forEach(function (id) { lines.push(STR.importStale(id)); });
     renderReport(STR.importDone(ids.length) + (res.skipped.length ? "；" + STR.importSkipped(res.skipped.length).replace(/：$/, "") : ""), lines);
   }
@@ -783,7 +823,7 @@ summary { cursor: pointer; min-height: 32px; padding: 4px 0; }
     $("rp-show").addEventListener("click", function () {
       var ta = $("rp-export-text");
       ta.hidden = !ta.hidden;
-      if (!ta.hidden) { ta.value = exportText(); markExported(); }
+      if (!ta.hidden) ta.value = exportText();
       $("rp-show").textContent = ta.hidden ? STR.showBtn : STR.hideBtn;
     });
     $("rp-import").addEventListener("change", function (e) {
@@ -801,10 +841,20 @@ summary { cursor: pointer; min-height: 32px; padding: 4px 0; }
   initIdentity();
   initTools();
   store = pickStore();
-  if (!store.probe()) storageBroken = true;
+  if (store.probe && !store.probe()) storageBroken = true;
   updateStatus();
+  exportedAt = loadMeta();
   store.loadAll().then(function (all) {
     Object.keys(all).forEach(function (id) { if (!RP.state[id]) RP.state[id] = all[id]; });
+    // 有內容但沒匯出過，或匯出後又改過，都算尚未匯出
+    dirty = items.some(function (it) {
+      var r = RP.state[it.id];
+      return hasContent(r) && (!exportedAt || (r.at || "") > exportedAt);
+    });
+    updateStatus();
+    RP.refresh();
+  }).catch(function () {
+    storeFailed();
     RP.refresh();
   });
   document.addEventListener("visibilitychange", function () {
