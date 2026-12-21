@@ -56,13 +56,18 @@ def item_hash(item: dict, base_dir: Path) -> str:
 
 
 def allowed_choice(item: dict, choice: str) -> bool:
+    if not isinstance(choice, str) or not isinstance(item, dict):
+        return False
     if choice in COMMON_CHOICES:
         return True
     t = item.get("type")
-    if choice in TYPE_CHOICES.get(t, set()):
+    if isinstance(t, str) and choice in TYPE_CHOICES.get(t, set()):
         return True
     if t == "choose" and choice.startswith("opt:"):
-        return choice[4:] in {o.get("id") for o in item.get("options", [])}
+        opts = item.get("options")
+        if not isinstance(opts, list):
+            return False
+        return choice[4:] in {o.get("id") for o in opts if isinstance(o, dict)}
     return False
 
 
@@ -78,22 +83,43 @@ def validate_items(data: dict, base_dir: Path, jargon: list[str] = ()) -> tuple[
     warnings: list[str] = []
     base_dir = Path(base_dir)
 
+    if not isinstance(data, dict):
+        return ["資料最外層必須是物件"], warnings
     if data.get("format") != FORMAT:
         errors.append(f"format 必須是 {FORMAT}，目前是 {data.get('format')!r}")
     page = data.get("page")
     if not isinstance(page, dict):
         errors.append("缺少 page 區塊")
         page = {}
-    for key in ("id", "title", "round"):
+    for key in ("id", "title"):
         if key not in page:
             errors.append(f"page 缺少 {key}")
+    rnd = page.get("round")
+    if not isinstance(rnd, int) or isinstance(rnd, bool) or rnd < 1:
+        errors.append(f"page.round 必須是 1 以上的整數，目前是 {rnd!r}")
 
-    group_ids = {g.get("id") for g in data.get("groups", [])}
+    groups = data.get("groups", [])
+    if not isinstance(groups, list):
+        errors.append("groups 必須是清單")
+        groups = []
+    group_ids = set()
+    for gi, g in enumerate(groups):
+        if not isinstance(g, dict):
+            errors.append(f"groups 第 {gi + 1} 項必須是物件")
+        elif isinstance(g.get("id"), str):
+            group_ids.add(g["id"])
     seen: set[str] = set()
 
     scan = [("page.title", page.get("title")), ("page.intro", page.get("intro"))]
 
-    for idx, item in enumerate(data.get("items", [])):
+    items = data.get("items", [])
+    if not isinstance(items, list):
+        errors.append("items 必須是清單")
+        items = []
+    for idx, item in enumerate(items):
+        if not isinstance(item, dict):
+            errors.append(f"第 {idx + 1} 項必須是物件")
+            continue
         iid = item.get("id")
         label = iid if isinstance(iid, str) and iid else f"第 {idx + 1} 項"
         if not isinstance(iid, str) or not _ID_RE.match(iid):
@@ -104,13 +130,14 @@ def validate_items(data: dict, base_dir: Path, jargon: list[str] = ()) -> tuple[
             seen.add(iid)
 
         t = item.get("type")
-        if t not in TYPE_CHOICES:
+        if not isinstance(t, str) or t not in TYPE_CHOICES:
             errors.append(f"{label}：type 必須是 approve、choose 或 supply")
         for key in ("question", "where"):
             if not item.get(key):
                 errors.append(f"{label}：缺少 {key}")
-        if item.get("group") is not None and item["group"] not in group_ids:
-            errors.append(f"{label}：group {item['group']!r} 不存在於 groups")
+        grp = item.get("group")
+        if grp is not None and (not isinstance(grp, str) or grp not in group_ids):
+            errors.append(f"{label}：group {grp!r} 不存在於 groups")
 
         if t == "approve":
             for key in ("before", "after"):
@@ -118,26 +145,37 @@ def validate_items(data: dict, base_dir: Path, jargon: list[str] = ()) -> tuple[
                     errors.append(f"{label}：approve 項缺少 {key}")
         elif t == "choose":
             opts = item.get("options")
-            if not opts:
-                errors.append(f"{label}：choose 項需要至少一個 options")
+            if not isinstance(opts, list) or not opts:
+                errors.append(f"{label}：choose 項需要至少一個 options（清單）")
             else:
                 for o in opts:
-                    if not o.get("id") or not o.get("label"):
-                        errors.append(f"{label}：options 每項需有 id 與 label")
+                    if not isinstance(o, dict) or not o.get("id") or not o.get("label"):
+                        errors.append(f"{label}：options 每項需是物件，且有 id 與 label")
         elif t == "supply":
             asks = item.get("asks")
-            if not asks:
-                errors.append(f"{label}：supply 項需要至少一個 asks")
+            if not isinstance(asks, list) or not asks:
+                errors.append(f"{label}：supply 項需要至少一個 asks（清單）")
             else:
                 for a in asks:
-                    if not a.get("id") or not a.get("label") or a.get("kind") not in ("text", "links"):
-                        errors.append(f"{label}：asks 每項需有 id、label，kind 為 text 或 links")
+                    if (not isinstance(a, dict) or not a.get("id") or not a.get("label")
+                            or a.get("kind") not in ("text", "links")):
+                        errors.append(f"{label}：asks 每項需是物件，有 id、label，kind 為 text 或 links")
 
         rec = item.get("recommend")
-        if rec is not None and not allowed_choice(item, rec.get("choice", "")):
-            errors.append(f"{label}：recommend 的 choice {rec.get('choice')!r} 不是此項允許的選項")
+        if rec is not None:
+            if not isinstance(rec, dict):
+                errors.append(f"{label}：recommend 必須是物件")
+            elif not allowed_choice(item, rec.get("choice", "")):
+                errors.append(f"{label}：recommend 的 choice {rec.get('choice')!r} 不是此項允許的選項")
 
-        for img in item.get("images", []):
+        images = item.get("images", [])
+        if not isinstance(images, list):
+            errors.append(f"{label}：images 必須是清單")
+            images = []
+        for img in images:
+            if not isinstance(img, dict) or not isinstance(img.get("src", ""), str):
+                errors.append(f"{label}：images 每項必須是物件，且 src 為文字")
+                continue
             src = img.get("src", "")
             if is_https(src):
                 continue

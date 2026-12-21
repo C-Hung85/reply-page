@@ -101,3 +101,42 @@ def test_allowed_choice(items_basic):
     s = first(items_basic, "supply")
     assert allowed_choice(s, "skip") and allowed_choice(s, "discuss")
     assert not allowed_choice(s, "approve")
+
+
+@pytest.mark.parametrize("mutate, fragment", [
+    (lambda d: d["groups"].append("G3"), "groups"),
+    (lambda d: d["items"].append("oops"), "必須是物件"),
+    (lambda d: d["items"][0].update(recommend="approve"), "recommend"),
+    (lambda d: first(d, "choose")["options"].append("x"), "options"),
+    (lambda d: first(d, "supply")["asks"].append(7), "asks"),
+    (lambda d: d["items"][0].update(images=["a.png"]), "images"),
+    (lambda d: d["items"][0].update(images="a.png"), "images"),
+    (lambda d: d["items"][0].update(group=["G1"]), "group"),
+    (lambda d: d["items"][0].update(type=["approve"]), "type"),
+    (lambda d: d["items"][0].update(id=["x"]), "ASCII"),
+    (lambda d: d.update(items="x"), "items"),
+    (lambda d: d.update(groups="x"), "groups"),
+    (lambda d: d["page"].update(round=0), "round"),
+    (lambda d: d["page"].update(round="1"), "round"),
+    (lambda d: d["page"].update(round=True), "round"),
+    (lambda d: d["page"].pop("round"), "round"),
+    (lambda d: d.update(page="x"), "page"),
+])
+def test_malformed_structure_reports_errors_without_raising(items_basic, tmp_page, mutate, fragment):
+    mutate(items_basic)
+    errors, _ = validate_items(items_basic, tmp_page)
+    assert any(fragment in e for e in errors), errors
+
+
+def test_non_dict_top_level():
+    errors, _ = validate_items([], ".")
+    assert errors
+
+
+def test_allowed_choice_rejects_non_strings(items_basic):
+    for item in items_basic["items"]:
+        for bad in (3, None, ["approve"], {"a": 1}):
+            assert allowed_choice(item, bad) is False
+    c = first(items_basic, "choose")
+    c["options"].append("junk")
+    assert allowed_choice(c, "opt:merge")
