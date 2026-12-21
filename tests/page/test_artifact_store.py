@@ -367,3 +367,64 @@ def test_pending_writes_snapshot_does_not_clear_unsynced(browser_page, page_html
     p.evaluate("window.__fake.cfg.hasPendingWrites = false; window.__fake.emitServer('r1')")
     p.wait_for_function(
         "!document.querySelector('article[data-id=\"a-1\"]').innerText.includes('未同步')")
+
+
+def hide_tab(p):
+    p.evaluate("""() => {
+      Object.defineProperty(document, 'visibilityState', {configurable: true, get: () => 'hidden'});
+      document.dispatchEvent(new Event('visibilitychange'));
+    }""")
+
+
+def test_hidden_tab_does_not_push_cache_adopted_reply(browser_page, page_html):
+    p = browser_page
+    h = item_hashes(page_html)
+    install(p, manualSnapshots=True)
+    p.goto(page_html)
+    cloud_ready(p)
+    p.evaluate("window.__fake.emitCache('r1', {'r1/a-1~u-me': %s})"
+               % json.dumps(doc(h, "a-1", choice="keep", at="2025-01-01T00:00:00.000Z")))
+    p.wait_for_function("RP.state['a-1'] && RP.state['a-1'].choice === 'keep'")
+    hide_tab(p)
+    p.wait_for_timeout(300)
+    assert p.evaluate("window.__fake.sets.length") == 0
+
+
+def test_failed_edit_is_pushed_by_next_trusted_snapshot(browser_page, page_html):
+    p = browser_page
+    install(p, failSets=True)
+    p.goto(page_html)
+    cloud_ready(p)
+    click(p, "a-1", "approve")
+    p.wait_for_function("window.__fake.sets.length === 1")
+    p.wait_for_timeout(200)
+    hide_tab(p)  # 切到背景只寫本機，不會重送雲端
+    p.wait_for_timeout(200)
+    assert p.evaluate("window.__fake.sets.length") == 1
+    p.evaluate("window.__fake.cfg.failSets = false; window.__fake.emitServer('r1')")
+    p.wait_for_function("!!window.__fake.docs['r1/a-1~u-me']")
+    assert fake_doc(p, "r1/a-1~u-me")["choice"] == "approve"
+
+
+def test_import_older_than_local_tombstone_is_kept_local_and_not_pushed(browser_page, page_html):
+    p = browser_page
+    h = item_hashes(page_html)
+    install(p)
+    p.goto(page_html)
+    cloud_ready(p)
+    click(p, "a-1", "keep")
+    click(p, "a-1", "keep")  # 清除：本機是較新的空白回覆
+    p.wait_for_function("window.__fake.docs['r1/a-1~u-me'] && window.__fake.docs['r1/a-1~u-me'].choice === ''")
+    n = p.evaluate("window.__fake.sets.length")
+    data = {"format": "reply-page/1", "page": "demo-check", "round": 1, "by": "王", "source": "file",
+            "replies": {"a-1": {"choice": "approve", "note": "", "answers": {}, "hash": h["a-1"],
+                                "at": OLD, "bulk": False}}}
+    p.set_input_files("#rp-import", {"name": "r.json", "mimeType": "application/json",
+                                     "buffer": json.dumps(data).encode("utf-8")})
+    p.wait_for_function("document.getElementById('rp-import-report').textContent.trim() !== ''")
+    assert "a-1" in p.locator("#rp-import-report").inner_text()
+    assert "比較新" in p.locator("#rp-import-report").inner_text()
+    assert p.evaluate("RP.state['a-1'].choice") == ""
+    p.wait_for_timeout(300)
+    assert p.evaluate("window.__fake.sets.length") == n
+    assert fake_doc(p, "r1/a-1~u-me")["choice"] == ""

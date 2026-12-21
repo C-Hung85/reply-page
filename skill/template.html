@@ -298,7 +298,7 @@ summary { cursor: pointer; min-height: 32px; padding: 4px 0; }
     RP.state[id] = next;
     updateCard(id);
     updateSummary();
-    persist(id);
+    persist(id, true);
   };
 
   // ===== 6. 畫面 =====
@@ -894,20 +894,22 @@ summary { cursor: pointer; min-height: 32px; padding: 4px 0; }
     remote.put(id, r).then(function () { acked[id] = at; updateCard(id); }, function () { /* 保持「未同步」 */ });
   }
   // 只寫入，不動「尚未匯出」狀態
-  function write(id) {
+  // 雲端只在兩種情況寫入：使用者修改（toCloud），以及 onCloud 在伺服器快照上的對帳。
+  // 其他寫入（切到背景、匯入）只寫本機，避免把快取採用的舊資料推上去。
+  function write(id, toCloud) {
     var r = RP.state[id];
     // 清除的回覆存成空白回覆（不刪除），讓較舊的回覆不會復活
     if (!hasContent(r)) r = RP.state[id] = { choice: "", note: "", answers: {}, hash: r.hash, at: r.at, bulk: false };
     store.put(id, r).catch(storeFailed);
-    pushCloud(id);
+    if (toCloud) pushCloud(id);
     updateCard(id);
     refreshShown();
   }
   // 使用者修改：標記尚未匯出並寫入
-  function persist(id) {
+  function persist(id, toCloud) {
     dirty = true;
     updateStatus();
-    write(id);
+    write(id, toCloud);
   }
   function persistAll() {
     items.forEach(function (it) { if (RP.state[it.id]) write(it.id); });
@@ -962,13 +964,14 @@ summary { cursor: pointer; min-height: 32px; padding: 4px 0; }
     var kept = [], applied = [];
     ids.forEach(function (id) {
       var cur = RP.state[id], inc = res.replies[id];
-      if (hasContent(cur) && (cur.at || "") > inc.at) { kept.push(id); return; }
+      if (cur && atOf(cur) > inc.at) { kept.push(id); return; }
       RP.state[id] = inc;
       applied.push(id);
     });
     applied.forEach(function (id) { persist(id); });
     ids = applied;
     RP.refresh();
+    if (remote) remote.reclassify();  // 匯入的內容由下一次對帳決定要不要上傳
     var lines = res.skipped.slice();
     kept.forEach(function (id) { lines.push(STR.importKeptLocal(id)); });
     res.stale.forEach(function (id) { lines.push(STR.importStale(id)); });
