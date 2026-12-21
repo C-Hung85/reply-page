@@ -14,12 +14,15 @@
 //   snapError  true 時 onSnapshot 呼叫錯誤回呼而不是送 snapshot
 //   docs       預先放入的文件 { "r1/<docId>": {...} }
 // 測試用的控制與紀錄在 window.__fake。
+// __fake.idle()：沒有進行中的寫入、也沒有排定但還沒送出的 snapshot（ackHold 擋住的寫入也算進行中）。
+//   snapshot 回呼與頁面的處理在同一個工作內完成，所以 idle() 為 true 時頁面已處理完所有已送出的 snapshot。
 (function () {
   var cfg = window.__FAKE_CONFIG || {};
   var docs = {};          // "col/id" -> 內容
   var listeners = {};     // col -> [{cb, err}]
   var held = [];
   var busy = {};          // "col/id" -> 進行中的寫入數
+  var pending = 0;        // 進行中的寫入數＋排定但還沒送出的 snapshot 數
   var fake = window.__fake = {
     cfg: cfg,
     docs: docs,
@@ -29,6 +32,7 @@
     releaseAcks: function () { var h = held; held = []; cfg.ackHold = false; h.forEach(function (f) { f(); }); },
     seed: function (path, obj) { docs[path] = JSON.parse(JSON.stringify(obj)); notify(path.split("/")[0]); },
     snapshots: 0,
+    idle: function () { return pending === 0; },
     // 手動送一個 fromCache 的 snapshot；map 是 { "col/id": 內容 }，不改動假資料庫
     emitCache: function (col, map) {
       (listeners[col] || []).forEach(function (l) { l.cb(snapshot(col, map, true)); });
@@ -55,15 +59,18 @@
   function notify(col) {
     if (cfg.manualSnapshots) return;
     (listeners[col] || []).forEach(function (l) {
-      setTimeout(function () { fake.snapshots++; l.cb(snapshot(col)); }, 0);
+      pending++;
+      setTimeout(function () { pending--; fake.snapshots++; l.cb(snapshot(col)); }, 0);
     });
   }
   function write(path, apply) {
     return new Promise(function (resolve, reject) {
       busy[path] = (busy[path] || 0) + 1;
+      pending++;
       if (busy[path] > 1) fake.violations++;
       function finish() {
         busy[path]--;
+        pending--;
         if (cfg.failSets) { reject(new Error("fake write failed")); return; }
         apply();
         notify(path.split("/")[0]);
@@ -80,7 +87,10 @@
           var l = { cb: cb, err: err };
           (listeners[col] = listeners[col] || []).push(l);
           if (cfg.snapError) setTimeout(function () { if (err) err(new Error("fake snapshot error")); }, 0);
-          else if (!cfg.manualSnapshots) setTimeout(function () { fake.snapshots++; cb(snapshot(col)); }, 0);
+          else if (!cfg.manualSnapshots) {
+            pending++;
+            setTimeout(function () { pending--; fake.snapshots++; cb(snapshot(col)); }, 0);
+          }
           return function () { listeners[col] = listeners[col].filter(function (x) { return x !== l; }); };
         }
       };
