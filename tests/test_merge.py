@@ -351,3 +351,48 @@ def test_anonymous_respondents_are_not_merged(page):
     assert d["items"]["a-1"]["status"] == "disagree"
     assert len(d["people"]) == 2
     assert len(d["items"]["a-1"]["replies"]) == 2
+
+
+# ---- 小問題修正（M4、M8）----
+
+def test_duplicate_superseded_by_own_tombstone_is_marked_cleared(page):
+    _put(page, "甲", {"a-1": _entry(page, "a-1", "approve", at=T1)})
+    _put(page, "甲", {"a-1": _entry(page, "a-1", "", at=T2)})
+    d = merge.merge_round(page)
+    dups = d["items"]["a-1"]["duplicates"]
+    assert [(r["choice"], r["superseded_by"]) for r in dups] == [("approve", "cleared")]
+    md = merge.render_markdown(d, load_snapshot(page, 1))
+    dup_section = md.split("## 重複回覆")[1].split("## 名單外")[0]
+    assert "a-1" in dup_section and "已被同一人清除" in dup_section
+
+
+def test_duplicate_superseded_by_newer_reply_is_marked_reply(page):
+    _put(page, "甲", {"a-1": _entry(page, "a-1", "approve", at=T1)})
+    _put(page, "甲", {"a-1": _entry(page, "a-1", "keep", at=T2)})
+    d = merge.merge_round(page)
+    dups = d["items"]["a-1"]["duplicates"]
+    assert [(r["choice"], r["superseded_by"]) for r in dups] == [("approve", "reply")]
+    md = merge.render_markdown(d, load_snapshot(page, 1))
+    assert "已被同一人清除" not in md
+
+
+def test_ambiguous_people_ignore_tombstone_only_respondent_ids(page):
+    _put(page, "甲", {"a-1": _entry(page, "a-1", "approve", at=T1)}, rid="rid-0001")
+    _put(page, "甲", {"a-2": _entry(page, "a-2", "", at=T1)}, rid="rid-0002")  # 只有清除紀錄
+    d = merge.merge_round(page)
+    assert d["ambiguous_people"] == []
+
+
+def test_ambiguous_people_ignore_ids_whose_replies_were_cleared(page):
+    _put(page, "甲", {"a-1": _entry(page, "a-1", "approve", at=T1)}, rid="rid-0001")
+    _put(page, "甲", {"a-2": _entry(page, "a-2", "keep", at=T1)}, rid="rid-0002")
+    _put(page, "甲", {"a-2": _entry(page, "a-2", "", at=T2)}, rid="rid-0001")  # 換回原電腦清掉
+    d = merge.merge_round(page)
+    assert d["ambiguous_people"] == []
+
+
+def test_ambiguous_people_still_listed_for_two_live_ids(page):
+    _put(page, "甲", {"a-1": _entry(page, "a-1", "approve", at=T1)}, rid="rid-0001")
+    _put(page, "甲", {"a-2": _entry(page, "a-2", "keep", at=T1)}, rid="rid-0002")
+    d = merge.merge_round(page)
+    assert d["ambiguous_people"] == [{"name": "甲", "respondent_ids": ["rid-0001", "rid-0002"]}]

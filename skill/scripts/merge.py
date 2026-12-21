@@ -117,16 +117,12 @@ def merge_round(page_dir: Path, round_: int | None = None) -> dict:
 
     # 填寫者（正規化姓名；沒填姓名的依 respondent_id）
     names: dict[str, str] = {}       # key -> 顯示姓名
-    rids: dict[str, set] = {}
     for r in replies:
-        key = _person_key(r)
-        names.setdefault(key, _who(r))
-        if r["respondent_id"]:
-            rids.setdefault(key, set()).add(r["respondent_id"])
+        names.setdefault(_person_key(r), _who(r))
 
     # 每人每項：at 最新者勝出（清除紀錄也參與），其餘為重複
     per_item: dict[str, dict[str, dict]] = {i["id"]: {} for i in items}
-    dups: dict[str, list[dict]] = {i["id"]: [] for i in items}
+    dups: dict[str, list[tuple[str, dict]]] = {i["id"]: [] for i in items}
     for r in replies:
         key = _person_key(r)
         for iid, e in r["replies"].items():
@@ -142,7 +138,18 @@ def merge_round(page_dir: Path, round_: int | None = None) -> dict:
             else:
                 old = rec                  # 這一筆較舊，列為重複
             if not is_tombstone(old):
-                dups[iid].append(old)
+                dups[iid].append((key, old))
+    # 重複回覆註明最後勝出的是同一人的清除紀錄（cleared）還是較新的回覆（reply）
+    for iid, lst in dups.items():
+        dups[iid] = [dict(old, superseded_by="cleared" if is_tombstone(per_item[iid][key]) else "reply")
+                     for key, old in lst]
+
+    # 需要核對的同名填寫者：只看勝出的真實回覆用了哪些 respondent_id
+    rids: dict[str, set] = {}
+    for winners in per_item.values():
+        for key, r in winners.items():
+            if r["respondent_id"] and not is_tombstone(r):
+                rids.setdefault(key, set()).add(r["respondent_id"])
 
     resp_keys = {normalize_name(n): n for n in respondents}
     live_people: set[str] = set()
@@ -263,6 +270,7 @@ def render_markdown(decisions: dict, snapshot: dict) -> str:
     dup_rows = [(iid, r) for iid, d in decisions["items"].items() for r in d["duplicates"]]
     lines += ["## 重複回覆（已被同一人較新的回覆取代，原始檔仍保留）", ""]
     lines += [f"- {_md_text(iid)}：{_md_text(_who(r))} {_md_text(r['at'])} {_md_text(r['choice']) or '（只留言）'}（{_md_text(r['file'])}）"
+              + ("　已被同一人清除" if r.get("superseded_by") == "cleared" else "")
               for iid, r in dup_rows] or ["（無）"]
     lines += ["", "## 名單外填寫者", ""]
     lines += [f"- {_md_text(n)}" for n in decisions["unexpected_people"]] or ["（無）"]
