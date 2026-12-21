@@ -225,8 +225,9 @@ summary { cursor: pointer; min-height: 32px; padding: 4px 0; }
   // 唯一寫入點：之後的儲存層接在這裡
   RP.setReply = function (id, patch) {
     var cur = RP.state[id];
-    // 沒有回覆、或回覆的指紋和目前題目不符（過期）：從空白開始，不沿用舊內容
-    if (!cur || cur.hash !== itemById[id].hash) cur = { choice: "", note: "", answers: {} };
+    // 沒有回覆：從空白開始。回覆過期（指紋和目前題目不符）：丟掉舊選項，保留畫面上的備註與答案文字
+    if (!cur) cur = { choice: "", note: "", answers: {} };
+    else if (cur.hash !== itemById[id].hash) cur = { choice: "", note: cur.note, answers: cur.answers };
     var next = {
       choice: cur.choice, note: cur.note, answers: cur.answers, bulk: false
     };

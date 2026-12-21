@@ -194,19 +194,38 @@ def test_stale_card_not_collapsed(browser_page, page_html):
     assert card.locator('button[data-choice="approve"]').get_attribute("aria-pressed") == "false"
 
 
-def test_typing_on_stale_card_drops_old_choice(browser_page, page_html):
+STALE_WITH_NOTE = """RP.state['a-1'] = {choice:'approve', note:'舊備註', answers:{}, hash:'deadbeef', at:'x', bulk:false};
+                  RP.refresh()"""
+
+
+def test_typing_on_stale_card_drops_old_choice_keeps_note(browser_page, page_html):
     p = browser_page
     p.goto(page_html)
-    p.evaluate("""RP.state['a-1'] = {choice:'approve', note:'', answers:{}, hash:'deadbeef', at:'x', bulk:false};
-                  RP.refresh()""")
+    p.evaluate(STALE_WITH_NOTE)
     card = p.locator('article.card[data-id="a-1"]')
-    card.locator('textarea[data-field="note"]').fill("只有備註")
+    note = card.locator('textarea[data-field="note"]')
+    assert note.input_value() == "舊備註"
+    note.click()
+    p.keyboard.press("Control+End")
+    p.keyboard.type("加字")
     r = p.evaluate("RP.state['a-1']")
-    assert r["choice"] == "" and r["note"] == "只有備註"
+    assert r["choice"] == "" and r["note"] == "舊備註加字"
     assert r["hash"] == p.evaluate("RP.items[0].hash")
     assert card.get_attribute("data-state") == "answered"
-    assert "已留言" in card.inner_text()
     assert card.locator('button[data-choice="approve"]').get_attribute("aria-pressed") == "false"
+
+
+def test_choice_click_on_stale_card_keeps_note(browser_page, page_html):
+    p = browser_page
+    p.goto(page_html)
+    p.evaluate(STALE_WITH_NOTE)
+    card = p.locator('article.card[data-id="a-1"]')
+    card.locator('button[data-choice="keep"]').click()
+    r = p.evaluate("RP.state['a-1']")
+    assert r["choice"] == "keep" and r["note"] == "舊備註"
+    assert r["hash"] == p.evaluate("RP.items[0].hash")
+    assert card.locator('textarea[data-field="note"]').input_value() == "舊備註"
+    assert card.get_attribute("data-state") == "answered"
 
 
 def test_filter_does_not_hide_card_being_edited(browser_page, page_html):
@@ -254,7 +273,6 @@ def test_image_sources_https_vs_other(browser_page, tmp_page, edit_items, build_
         bad_file.write_text(text.replace("https://example.org/p.png", bad), encoding="utf-8")
         p.goto(bad_file.resolve().as_uri())
         card = p.locator('article.card[data-id="a-1"]')
-        card.locator('button[data-action="toggle"]').count()
         assert card.locator("img").count() == 0
         assert bad in card.text_content()
         assert p.evaluate("window.pwned") is None
