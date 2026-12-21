@@ -67,8 +67,12 @@ def allowed_choice(item: dict, choice: str) -> bool:
         opts = item.get("options")
         if not isinstance(opts, list):
             return False
-        return choice[4:] in {o.get("id") for o in opts if isinstance(o, dict)}
+        return choice[4:] in {o.get("id") for o in opts if isinstance(o, dict) and isinstance(o.get("id"), str)}
     return False
+
+
+def _nes(v) -> bool:
+    return isinstance(v, str) and bool(v.strip())
 
 
 def _jargon_hits(text, extra):
@@ -92,8 +96,10 @@ def validate_items(data: dict, base_dir: Path, jargon: list[str] = ()) -> tuple[
         errors.append("缺少 page 區塊")
         page = {}
     for key in ("id", "title"):
-        if key not in page:
-            errors.append(f"page 缺少 {key}")
+        if not _nes(page.get(key)):
+            errors.append(f"page 缺少 {key}（需為非空文字）")
+    if "intro" in page and not isinstance(page["intro"], str):
+        errors.append("page.intro 必須是文字")
     rnd = page.get("round")
     if not isinstance(rnd, int) or isinstance(rnd, bool) or rnd < 1:
         errors.append(f"page.round 必須是 1 以上的整數，目前是 {rnd!r}")
@@ -133,7 +139,7 @@ def validate_items(data: dict, base_dir: Path, jargon: list[str] = ()) -> tuple[
         if not isinstance(t, str) or t not in TYPE_CHOICES:
             errors.append(f"{label}：type 必須是 approve、choose 或 supply")
         for key in ("question", "where"):
-            if not item.get(key):
+            if not _nes(item.get(key)):
                 errors.append(f"{label}：缺少 {key}")
         grp = item.get("group")
         if grp is not None and (not isinstance(grp, str) or grp not in group_ids):
@@ -141,7 +147,7 @@ def validate_items(data: dict, base_dir: Path, jargon: list[str] = ()) -> tuple[
 
         if t == "approve":
             for key in ("before", "after"):
-                if not item.get(key):
+                if not _nes(item.get(key)):
                     errors.append(f"{label}：approve 項缺少 {key}")
         elif t == "choose":
             opts = item.get("options")
@@ -149,7 +155,7 @@ def validate_items(data: dict, base_dir: Path, jargon: list[str] = ()) -> tuple[
                 errors.append(f"{label}：choose 項需要至少一個 options（清單）")
             else:
                 for o in opts:
-                    if not isinstance(o, dict) or not o.get("id") or not o.get("label"):
+                    if not isinstance(o, dict) or not _nes(o.get("id")) or not _nes(o.get("label")):
                         errors.append(f"{label}：options 每項需是物件，且有 id 與 label")
         elif t == "supply":
             asks = item.get("asks")
@@ -157,7 +163,7 @@ def validate_items(data: dict, base_dir: Path, jargon: list[str] = ()) -> tuple[
                 errors.append(f"{label}：supply 項需要至少一個 asks（清單）")
             else:
                 for a in asks:
-                    if (not isinstance(a, dict) or not a.get("id") or not a.get("label")
+                    if (not isinstance(a, dict) or not _nes(a.get("id")) or not _nes(a.get("label"))
                             or a.get("kind") not in ("text", "links")):
                         errors.append(f"{label}：asks 每項需是物件，有 id、label，kind 為 text 或 links")
 
@@ -189,9 +195,13 @@ def validate_items(data: dict, base_dir: Path, jargon: list[str] = ()) -> tuple[
         eff = item.get("effect")
         if isinstance(eff, dict):
             for k, v in eff.items():
+                if not isinstance(v, str):
+                    errors.append(f"{label}：effect 的值必須是文字（{k}）")
                 scan.append((f"{label}.effect.{k}", v))
         elif isinstance(eff, str):
             scan.append((f"{label}.effect", eff))
+        elif eff is not None:
+            errors.append(f"{label}：effect 必須是文字或物件")
 
     for where, text in scan:
         if isinstance(text, str):

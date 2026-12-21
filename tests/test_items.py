@@ -140,3 +140,33 @@ def test_allowed_choice_rejects_non_strings(items_basic):
     c = first(items_basic, "choose")
     c["options"].append("junk")
     assert allowed_choice(c, "opt:merge")
+
+
+@pytest.mark.parametrize("mutate, fragment", [
+    (lambda d: first(d, "choose").update(
+        options=[{"id": ["x"], "label": "y"}], recommend={"choice": "opt:x", "why": "z"}), "options"),
+    (lambda d: first(d, "choose")["options"][0].update(id=5), "options"),
+    (lambda d: first(d, "choose")["options"][0].update(label=["a"]), "options"),
+    (lambda d: first(d, "supply")["asks"][0].update(id={"a": 1}), "asks"),
+    (lambda d: first(d, "supply")["asks"][0].update(label=3), "asks"),
+    (lambda d: d["items"][0].update(question=5), "question"),
+    (lambda d: d["items"][0].update(where=["x"]), "where"),
+    (lambda d: first(d, "approve").update(before=1), "before"),
+    (lambda d: first(d, "approve").update(after={}), "after"),
+    (lambda d: d["page"].update(title=5), "title"),
+    (lambda d: d["page"].update(intro={}), "intro"),
+    (lambda d: d["page"].update(id=["a"]), "id"),
+    (lambda d: d["items"][0].update(effect={"approve": 5}), "effect"),
+    (lambda d: d["items"][0].update(effect=7), "effect"),
+])
+def test_non_string_values_report_errors_without_raising(items_basic, tmp_page, mutate, fragment):
+    mutate(items_basic)
+    errors, _ = validate_items(items_basic, tmp_page, jargon=["x"])
+    assert any(fragment in e for e in errors), errors
+
+
+def test_allowed_choice_unhashable_option_id(items_basic):
+    c = first(items_basic, "choose")
+    c["options"] = [{"id": ["x"], "label": "y"}, {"id": "ok", "label": "z"}]
+    assert allowed_choice(c, "opt:x") is False
+    assert allowed_choice(c, "opt:ok") is True
