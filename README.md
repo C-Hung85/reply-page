@@ -29,7 +29,7 @@ uv run --no-project python -I tools/install.py            # 安裝到 ~/.claude/
 uv run --no-project python -I tools/install.py --dest DIR # 安裝到別處
 ```
 
-目標已存在時會列出將被覆寫的檔案並停止，確認後加 `--force`。目標中多出的檔案不會刪除，只列出。
+目標已存在、而且其中有會被覆寫的檔案時，列出這些檔案並停止，確認後加 `--force`；目標存在但沒有重疊的檔案時直接安裝。目標中多出的檔案不會刪除，只列出。
 
 ## 截圖
 

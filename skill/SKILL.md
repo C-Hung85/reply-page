@@ -48,7 +48,7 @@ decisions-r<n>.md/.json  merge 產生的決定紀錄
 4. **試讀**：派一個**沒看過這段對話**的 subagent 讀 `review.html`（或 `items.json` 的 `question`／`before`／`after`／`effect`），回報看不懂、不知道要做什麼的項目。修正後重新建置。
 5. **發布**（二選一，見「Artifact 發布與讀回」）：
    - 私人 Artifact（填寫者有 Claude 帳號、要在手機上填）。
-   - 把 `review.html` 交給填寫者（commit 進 repo 或直接傳送）；對方雙擊開啟、輸入姓名、填寫、按「下載回覆檔」（下載不保證存好，也可以按「複製全文」貼回來；貼回的文字存成 `.json` 再交給 `readback`）。沒填姓名時頁面不讓下載或複製。
+   - 把 `review.html` 交給填寫者（commit 進 repo 或直接傳送）；對方雙擊開啟、輸入姓名、填寫、按「下載回覆檔」（下載不保證存好，也可以按「複製全文」貼回來；貼回的文字存成 `.json` 再交給 `readback`）。沒填姓名時頁面不讓下載、複製或顯示全文。
    - **push、把檔案傳給他人、分享 Artifact，都要使用者在對話中明確同意。**
 6. **讀回**：Artifact 的 `db_list` 匯出檔、填寫者匯出的回覆檔，一律交給 `readback`，不要自己複製進 `replies/`：
    ```bash
