@@ -7,6 +7,7 @@ from pathlib import Path
 import pytest
 
 from build import BuildError, build_page
+from deps import need_uv
 
 ROOT = Path(__file__).resolve().parent.parent
 
@@ -100,6 +101,7 @@ def test_custom_out_path(tmp_page, tmp_path):
 
 
 def test_cli_exit_codes(tmp_page):
+    need_uv()
     cmd = ["uv", "run", "--no-project", "python", "-I", "skill/scripts/build.py", str(tmp_page)]
     ok = subprocess.run(cmd, cwd=ROOT, capture_output=True, text=True, encoding="utf-8")
     assert ok.returncode == 0, ok.stderr

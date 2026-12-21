@@ -6,11 +6,14 @@ from pathlib import Path
 
 import pytest
 
+from deps import need_uv
+
 ROOT = Path(__file__).resolve().parent.parent
 EXAMPLE = ROOT / "skill" / "examples" / "items.example.json"
 
 
 def run_script(name, *args):
+    need_uv()
     r = subprocess.run(
         ["uv", "run", "--no-project", "python", "-I", str(ROOT / "skill" / "scripts" / name), *map(str, args)],
         capture_output=True, text=True, encoding="utf-8", cwd=ROOT)
@@ -123,6 +126,7 @@ def test_example_round_trip(_browser, tmp_path):
 
 
 def run_install(*args):
+    need_uv()
     return subprocess.run(
         ["uv", "run", "--no-project", "python", "-I", str(ROOT / "tools" / "install.py"), *map(str, args)],
         capture_output=True, text=True, encoding="utf-8", cwd=ROOT)

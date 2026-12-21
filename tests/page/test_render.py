@@ -99,7 +99,7 @@ def test_untrusted_text_and_links_render_as_text(browser_page, tmp_page, edit_it
     edit_items(fn)
     p = browser_page
     p.goto(build_url(tmp_page))
-    p.wait_for_timeout(200)
+    p.wait_for_load_state("load")  # 若真的插入了 <img src=x>，它的 error 事件會在 load 之前觸發
     assert '<img src=x onerror="window.pwned=1">' in p.locator("body").inner_text()
     assert p.evaluate("window.pwned") is None
     assert p.evaluate(

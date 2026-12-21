@@ -55,6 +55,16 @@ def fake_doc(p, path):
     return p.evaluate("p => window.__fake.docs[p] || null", path)
 
 
+def settle(p):
+    """假雲端沒有進行中的寫入、也沒有還沒送出的 snapshot（頁面已處理完）。"""
+    p.wait_for_function("window.__fake.idle()")
+
+
+def later_than(p, at):
+    """等到頁面的時鐘晚於 at，下一筆回覆的時間才會比較新。"""
+    p.wait_for_function("at => new Date().toISOString() > at", arg=at)
+
+
 def test_uses_cloud_when_available(browser_page, page_html):
     p = browser_page
     install(p)
@@ -134,7 +144,7 @@ def test_cloud_unavailable_falls_back_to_local(browser_page, page_html):
     p.goto(page_html)
     p.wait_for_function("window.__fake.useCalls.includes('db')")
     click(p, "a-1", "approve")
-    p.wait_for_timeout(300)
+    p.wait_for_function("document.getElementById('rp-cloud-note').textContent.includes('連不上')")
     assert "只存在這台電腦" in p.locator("#rp-status").inner_text()
     assert "Claude 雲端" not in p.locator("#rp-status").inner_text()
     assert p.evaluate("Object.keys(window.__fake.docs).length") == 0
@@ -183,7 +193,7 @@ def test_invalid_cloud_docs_are_dropped(browser_page, page_html):
     p.goto(page_html)
     cloud_ready(p)
     p.wait_for_function("window.__fake.snapshots > 0")
-    p.wait_for_timeout(200)
+    settle(p)
     assert p.evaluate("RP.state['a-1']") is None
     assert p.evaluate("RP.state['a-2']") is None
     assert "另有" not in card(p, "c-1").inner_text()
@@ -216,7 +226,7 @@ def test_failed_write_stays_unsynced(browser_page, page_html):
     cloud_ready(p)
     click(p, "a-1", "approve")
     p.wait_for_function("window.__fake.sets.length > 0")
-    p.wait_for_timeout(200)
+    settle(p)  # 寫入已失敗（reject 已處理完）
     assert "未同步" in card(p, "a-1").inner_text()
     assert card(p, "a-1").get_attribute("data-state") == "answered"
 
@@ -244,7 +254,7 @@ def test_local_put_does_not_clobber_newer_reply(browser_page, page_html):
         p.goto(page_html)
         q.goto(page_html)
         click(p, "a-1", "approve")           # at = t1
-        p.wait_for_timeout(20)
+        later_than(p, p.evaluate("RP.state['a-1'].at"))
         click(q, "a-1", "keep")              # at = t2 > t1，q 的記憶體裡原本沒有 a-1
         p.evaluate("""() => {
           Object.defineProperty(document, 'visibilityState', {configurable: true, get: () => 'hidden'});
@@ -264,7 +274,7 @@ def test_local_remove_does_not_erase_newer_reply(browser_page, page_html):
         q.goto(page_html)
         click(p, "a-1", "approve")
         click(p, "a-1", "approve")           # 取消：p 的狀態是空回覆，at = t1
-        p.wait_for_timeout(20)
+        later_than(p, p.evaluate("RP.state['a-1'].at"))
         click(q, "a-1", "keep")              # t2 > t1
         p.evaluate("""() => {
           Object.defineProperty(document, 'visibilityState', {configurable: true, get: () => 'hidden'});
@@ -290,7 +300,7 @@ def test_from_cache_snapshots_never_overwrite_newer_server_data(browser_page, pa
     cloud_ready(p)
     p.evaluate("window.__fake.emitCache('r1', {})")  # 空的快取快照
     p.evaluate("window.__fake.emitCache('r1', {'r1/a-1~u-me': %s})" % json.dumps(doc(h, "a-1", choice="approve", at=OLD)))
-    p.wait_for_timeout(300)
+    settle(p)  # emitCache 在 evaluate 內同步送出、頁面同步處理
     assert p.evaluate("window.__fake.sets.length") == 0
     assert fake_doc(p, "r1/a-1~u-me")["choice"] == "keep"
     p.evaluate("window.__fake.emitServer('r1')")
@@ -360,9 +370,10 @@ def test_pending_writes_snapshot_does_not_clear_unsynced(browser_page, page_html
     cloud_ready(p)
     click(p, "a-1", "approve")
     at = p.evaluate("RP.state['a-1'].at")
+    n = p.evaluate("window.__fake.snapshots")
     p.evaluate("([at, hash]) => window.__fake.seed('r1/a-1~u-me', {choice: 'approve', note: '', answers: {}, hash: hash, at: at, bulk: false})",
                [at, h["a-1"]])
-    p.wait_for_timeout(300)
+    p.wait_for_function("window.__fake.snapshots > %d" % n)
     assert "未同步" in card(p, "a-1").inner_text()
     p.evaluate("window.__fake.cfg.hasPendingWrites = false; window.__fake.emitServer('r1')")
     p.wait_for_function(
@@ -385,8 +396,8 @@ def test_hidden_tab_does_not_push_cache_adopted_reply(browser_page, page_html):
     p.evaluate("window.__fake.emitCache('r1', {'r1/a-1~u-me': %s})"
                % json.dumps(doc(h, "a-1", choice="keep", at="2025-01-01T00:00:00.000Z")))
     p.wait_for_function("RP.state['a-1'] && RP.state['a-1'].choice === 'keep'")
-    hide_tab(p)
-    p.wait_for_timeout(300)
+    hide_tab(p)  # 同步處理：有寫雲端的話此時已記在 sets
+    settle(p)
     assert p.evaluate("window.__fake.sets.length") == 0
 
 
@@ -397,9 +408,9 @@ def test_failed_edit_is_pushed_by_next_trusted_snapshot(browser_page, page_html)
     cloud_ready(p)
     click(p, "a-1", "approve")
     p.wait_for_function("window.__fake.sets.length === 1")
-    p.wait_for_timeout(200)
-    hide_tab(p)  # 切到背景只寫本機，不會重送雲端
-    p.wait_for_timeout(200)
+    settle(p)
+    hide_tab(p)  # 切到背景只寫本機，不會重送雲端（同步處理）
+    settle(p)
     assert p.evaluate("window.__fake.sets.length") == 1
     p.evaluate("window.__fake.cfg.failSets = false; window.__fake.emitServer('r1')")
     p.wait_for_function("!!window.__fake.docs['r1/a-1~u-me']")
@@ -425,7 +436,7 @@ def test_import_older_than_local_tombstone_is_kept_local_and_not_pushed(browser_
     assert "a-1" in p.locator("#rp-import-report").inner_text()
     assert "比較新" in p.locator("#rp-import-report").inner_text()
     assert p.evaluate("RP.state['a-1'].choice") == ""
-    p.wait_for_timeout(300)
+    settle(p)  # 匯入後的對帳是同步的：有推送的話此時已記在 sets
     assert p.evaluate("window.__fake.sets.length") == n
     assert fake_doc(p, "r1/a-1~u-me")["choice"] == ""
 
@@ -446,7 +457,7 @@ def test_open_filter_keeps_edited_card_across_cloud_echoes(browser_page, page_ht
     p.keyboard.type("正在打字")
     p.wait_for_function("window.__fake.snapshots > %d && window.__fake.docs['r1/a-1~u-me'] "
                         "&& window.__fake.docs['r1/a-1~u-me'].note === '正在打字'" % n)
-    p.wait_for_timeout(200)
+    settle(p)
     assert card(p, "a-1").is_visible()
     assert p.evaluate("document.activeElement.id") == "note-a-1"
     p.keyboard.type("！")
@@ -474,7 +485,7 @@ def test_online_event_retries_failed_user_edit_only(browser_page, page_html):
     cloud_ready(p)
     click(p, "a-1", "approve")
     p.wait_for_function("window.__fake.sets.length === 1")
-    p.wait_for_timeout(100)
+    settle(p)
     p.evaluate("window.__fake.emitCache('r1', {'r1/a-2~u-me': %s})"
                % json.dumps(doc(h, "a-2", choice="keep", at="2025-01-01T00:00:00.000Z")))
     p.wait_for_function("RP.state['a-2'] && RP.state['a-2'].choice === 'keep'")
@@ -483,7 +494,7 @@ def test_online_event_retries_failed_user_edit_only(browser_page, page_html):
     assert fake_doc(p, "r1/a-1~u-me")["choice"] == "approve"
     p.wait_for_function(
         "!document.querySelector('article[data-id=\"a-1\"]').innerText.includes('未同步')")
-    p.wait_for_timeout(200)
+    settle(p)  # online 事件同步處理：要重送的此時都已寫入
     assert fake_doc(p, "r1/a-2~u-me") is None  # 快取採用的資料不是使用者修改，不推上去
 
 
@@ -506,11 +517,6 @@ def test_backup_export_uses_cloud_respondent_id(browser_page, page_html):
 
 
 # ---- 小問題修正（M6、M7）----
-
-def settle(p):
-    """假雲端沒有進行中的寫入、也沒有還沒送出的 snapshot（頁面已處理完）。"""
-    p.wait_for_function("window.__fake.idle()")
-
 
 def name_code(name):
     return hashlib.sha256(normalize_name(name).encode("utf-8")).hexdigest()[:16]

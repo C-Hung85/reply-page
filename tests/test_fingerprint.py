@@ -3,6 +3,7 @@ import subprocess
 import sys
 from pathlib import Path
 
+from deps import need_uv
 from rp_items import item_hash, load_items
 
 ROOT = Path(__file__).resolve().parent.parent
@@ -10,6 +11,7 @@ SCRIPT = ROOT / "skill" / "scripts" / "fingerprint.py"
 
 
 def run_fp(*args):
+    need_uv()
     return subprocess.run(
         ["uv", "run", "--no-project", "python", "-I", str(SCRIPT), *args],
         cwd=ROOT, capture_output=True, text=True, encoding="utf-8",

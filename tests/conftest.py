@@ -7,6 +7,9 @@ import pytest
 
 ROOT = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(ROOT / "skill" / "scripts"))
+sys.path.insert(0, str(Path(__file__).parent))
+
+from deps import launch_edge  # noqa: E402
 
 FIXTURES = Path(__file__).parent / "fixtures"
 
@@ -27,11 +30,11 @@ def tmp_page(tmp_path):
 
 @pytest.fixture(scope="session")
 def _browser():
-    """頁面測試與端對端測試共用的 Edge（headless）。"""
+    """頁面測試與端對端測試共用的 Edge（headless）；找不到 Edge 時這些測試 skip。"""
     from playwright.sync_api import sync_playwright
 
     with sync_playwright() as p:
-        browser = p.chromium.launch(channel="msedge", headless=True)
+        browser = launch_edge(p.chromium)
         try:
             yield browser
         finally:

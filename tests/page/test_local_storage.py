@@ -276,11 +276,14 @@ def test_export_blocked_without_name(browser_page, page_html):
     card(p, "a-1").locator('button[data-choice="approve"]').click()
     downloads = []
     p.on("download", lambda d: downloads.append(d))
+    # 下載一定先建 blob URL：記下次數，沒有呼叫就不會有下載（不必等一段時間看事件有沒有來）
+    p.evaluate("""() => { window.__blobUrls = 0; const f = URL.createObjectURL;
+                          URL.createObjectURL = function (b) { window.__blobUrls++; return f.call(URL, b); }; }""")
     for btn in ("#rp-export", "#rp-copy", "#rp-show"):
         p.evaluate("document.getElementById('rp-tool-msg').textContent = ''")
         p.click(btn)
         assert "姓名" in p.locator("#rp-tool-msg").inner_text()
-    p.wait_for_timeout(300)
+    assert p.evaluate("window.__blobUrls") == 0
     assert downloads == []
     assert p.locator("#rp-export-text").is_hidden()
     assert "尚未匯出" in p.locator("#rp-status").inner_text()
@@ -305,7 +308,7 @@ def test_cleared_reply_stays_cleared_across_exports(browser_page, tmp_page, page
     set_name(p, "甲")
     card(p, "a-1").locator('button[data-choice="approve"]').click()
     f1 = _export(p, tmp_path / "first.json")
-    p.wait_for_timeout(20)
+    p.wait_for_function("at => new Date().toISOString() > at", arg=p.evaluate("RP.state['a-1'].at"))
     card(p, "a-1").locator('button[data-choice="approve"]').click()  # 清除
     f2 = _export(p, tmp_path / "second.json")
     assert json.loads(f2.read_text(encoding="utf-8"))["replies"]["a-1"]["choice"] == ""
