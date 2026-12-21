@@ -204,14 +204,17 @@ summary { cursor: pointer; min-height: 32px; padding: 4px 0; }
     var r = replyOf(id);
     return !!r && r.hash !== itemById[id].hash;
   }
-  function hasContent(r) {
-    if (!r) return false;
-    if (r.choice) return true;
-    if (r.note && r.note.trim()) return true;
+  function hasAnswers(r) {
     return Object.keys(r.answers || {}).some(function (k) {
       var v = r.answers[k];
       return Array.isArray(v) ? v.length > 0 : !!(v && String(v).trim());
     });
+  }
+  function hasContent(r) {
+    if (!r) return false;
+    if (r.choice) return true;
+    if (r.note && r.note.trim()) return true;
+    return hasAnswers(r);
   }
   function stateOf(id) {
     var r = replyOf(id);
@@ -221,7 +224,9 @@ summary { cursor: pointer; min-height: 32px; padding: 4px 0; }
   }
   // 唯一寫入點：之後的儲存層接在這裡
   RP.setReply = function (id, patch) {
-    var cur = RP.state[id] || { choice: "", note: "", answers: {}, hash: "", at: "", bulk: false };
+    var cur = RP.state[id];
+    // 沒有回覆、或回覆的指紋和目前題目不符（過期）：從空白開始，不沿用舊內容
+    if (!cur || cur.hash !== itemById[id].hash) cur = { choice: "", note: "", answers: {} };
     var next = {
       choice: cur.choice, note: cur.note, answers: cur.answers, bulk: false
     };
@@ -330,9 +335,7 @@ summary { cursor: pointer; min-height: 32px; padding: 4px 0; }
       b.addEventListener("click", function () {
         var r = replyOf(it.id);
         var cur = r && !isStale(it.id) ? r.choice : "";
-        var patch = { choice: cur === val ? "" : val };
-        if (r && isStale(it.id)) { patch.note = r.note; patch.answers = r.answers; }
-        RP.setReply(it.id, patch);
+        RP.setReply(it.id, { choice: cur === val ? "" : val });
       });
       row.appendChild(b);
     });
@@ -388,7 +391,8 @@ summary { cursor: pointer; min-height: 32px; padding: 4px 0; }
     Array.prototype.forEach.call(card.querySelectorAll("button[data-choice]"), function (b) {
       b.setAttribute("aria-pressed", b.getAttribute("data-choice") === cur && cur ? "true" : "false");
     });
-    var label = st === "answered" && !r.choice ? STR.state.comment : STR.state[st];
+    var noteOnly = st === "answered" && !r.choice && !hasAnswers(r);
+    var label = noteOnly ? STR.state.comment : STR.state[st];
     card.querySelector(".rp-state").textContent = label;
     card.querySelector(".rp-stale-note").hidden = st !== "stale";
     var tg = card.querySelector(".toggle");
@@ -400,7 +404,6 @@ summary { cursor: pointer; min-height: 32px; padding: 4px 0; }
       if (document.activeElement === ta) return;
       ta.value = Array.isArray(v) ? v.join("\n") : (v || "");
     });
-    card.hidden = !passesFilter(id);
   }
 
   function passesFilter(id) {
@@ -421,11 +424,15 @@ summary { cursor: pointer; min-height: 32px; padding: 4px 0; }
       c.ids.forEach(function (id) { if (stateOf(id) === "answered") d++; });
       c.node.textContent = STR.groupCount(d, c.ids.length);
     });
+  }
+  // 篩選只在按篩選鈕與整頁重繪時套用；填寫中的卡片不會因為狀態改變而消失
+  function applyFilter() {
     items.forEach(function (it) { cards[it.id].hidden = !passesFilter(it.id); });
   }
   RP.refresh = function () {
     items.forEach(function (it) { updateCard(it.id); });
     updateSummary();
+    applyFilter();
   };
 
   function renderHeader() {
@@ -447,7 +454,7 @@ summary { cursor: pointer; min-height: 32px; padding: 4px 0; }
         Array.prototype.forEach.call(f.children, function (x) {
           x.setAttribute("aria-pressed", x === b ? "true" : "false");
         });
-        updateSummary();
+        applyFilter();
       });
       f.appendChild(b);
     });

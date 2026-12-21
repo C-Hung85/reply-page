@@ -36,7 +36,7 @@ def test_recommend_marked_not_selected(browser_page, page_html):
     assert pressed and all(v == "false" for v in pressed)
 
 
-def test_choice_toggle_and_collapse(browser_page, page_html):
+def test_choice_toggle(browser_page, page_html):
     p = browser_page
     p.goto(page_html)
     card = p.locator('article.card[data-id="a-1"]')
@@ -167,3 +167,94 @@ def test_stale_reply_not_answered(browser_page, page_html):
     card = p.locator('article.card[data-id="a-1"]')
     assert card.get_attribute("data-state") == "stale"
     assert "題目已更新" in card.inner_text()
+
+
+def test_answered_card_collapses_and_toggle_reopens(browser_page, page_html):
+    p = browser_page
+    p.goto(page_html)
+    card = p.locator('article.card[data-id="a-1"]')
+    assert card.locator(".rp-before").is_visible()
+    card.locator('button[data-choice="approve"]').click()
+    assert card.locator(".rp-before").is_hidden()
+    assert card.locator('button[data-choice="approve"]').is_visible()
+    card.locator('button[data-action="toggle"]').click()
+    assert card.locator(".rp-before").is_visible()
+    card.locator('button[data-action="toggle"]').click()
+    assert card.locator(".rp-before").is_hidden()
+
+
+def test_stale_card_not_collapsed(browser_page, page_html):
+    p = browser_page
+    p.goto(page_html)
+    p.evaluate("""RP.state['a-1'] = {choice:'approve', note:'', answers:{}, hash:'deadbeef', at:'x', bulk:false};
+                  RP.refresh()""")
+    card = p.locator('article.card[data-id="a-1"]')
+    assert card.get_attribute("data-state") == "stale"
+    assert card.locator(".rp-before").is_visible()
+    assert card.locator('button[data-choice="approve"]').get_attribute("aria-pressed") == "false"
+
+
+def test_typing_on_stale_card_drops_old_choice(browser_page, page_html):
+    p = browser_page
+    p.goto(page_html)
+    p.evaluate("""RP.state['a-1'] = {choice:'approve', note:'', answers:{}, hash:'deadbeef', at:'x', bulk:false};
+                  RP.refresh()""")
+    card = p.locator('article.card[data-id="a-1"]')
+    card.locator('textarea[data-field="note"]').fill("只有備註")
+    r = p.evaluate("RP.state['a-1']")
+    assert r["choice"] == "" and r["note"] == "只有備註"
+    assert r["hash"] == p.evaluate("RP.items[0].hash")
+    assert card.get_attribute("data-state") == "answered"
+    assert "已留言" in card.inner_text()
+    assert card.locator('button[data-choice="approve"]').get_attribute("aria-pressed") == "false"
+
+
+def test_filter_does_not_hide_card_being_edited(browser_page, page_html):
+    p = browser_page
+    p.goto(page_html)
+    p.locator('#rp-filters button[data-filter="open"]').click()
+    note = p.locator('article.card[data-id="a-1"] textarea[data-field="note"]')
+    note.click()
+    p.keyboard.type("正在打字")
+    card = p.locator('article.card[data-id="a-1"]')
+    assert card.get_attribute("data-state") == "answered"
+    assert card.is_visible()
+    assert p.evaluate("document.activeElement.getAttribute('data-field')") == "note"
+    assert note.input_value() == "正在打字"
+    p.locator('#rp-filters button[data-filter="open"]').click()
+    assert card.is_hidden()
+
+
+def test_supply_answer_only_not_labelled_comment(browser_page, page_html):
+    p = browser_page
+    p.goto(page_html)
+    card = p.locator('article.card[data-id="s-1"]')
+    card.locator('[data-ask="credit"]').fill("自己拍的")
+    assert card.get_attribute("data-state") == "answered"
+    assert "已留言" not in card.inner_text()
+    assert "已回覆" in card.locator(".rp-state").inner_text()
+
+
+def test_image_sources_https_vs_other(browser_page, tmp_page, edit_items, build_url):
+    def fn(d):
+        d["items"][0]["images"] = [{"src": "https://example.org/p.png", "caption": "外部圖"}]
+    edit_items(fn)
+    html = build_url(tmp_page)
+    p = browser_page
+    p.goto(html)
+    img = p.locator('article.card[data-id="a-1"] img')
+    assert img.get_attribute("referrerpolicy") == "no-referrer"
+    # builder 不收 javascript:／http: 圖片，直接改寫已建好的頁面資料測頁面本身
+    from pathlib import Path
+    from urllib.parse import unquote, urlparse
+    src = Path(unquote(urlparse(html).path.lstrip("/")))
+    text = src.read_text(encoding="utf-8")
+    for bad in ("javascript:window.pwned=1", "http://example.org/p.png"):
+        bad_file = src.with_name("bad.html")
+        bad_file.write_text(text.replace("https://example.org/p.png", bad), encoding="utf-8")
+        p.goto(bad_file.resolve().as_uri())
+        card = p.locator('article.card[data-id="a-1"]')
+        card.locator('button[data-action="toggle"]').count()
+        assert card.locator("img").count() == 0
+        assert bad in card.text_content()
+        assert p.evaluate("window.pwned") is None
