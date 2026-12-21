@@ -6,7 +6,7 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).parent))
 
-from rp_items import item_hash, load_items  # noqa: E402
+from rp_items import item_hash, load_items, validate_items  # noqa: E402
 
 
 def main(argv=None) -> int:
@@ -27,7 +27,16 @@ def main(argv=None) -> int:
         return 1
 
     base_dir = a.items.parent
-    items = {it["id"]: it for it in data.get("items", []) if isinstance(it, dict) and "id" in it}
+    errors, _warnings = validate_items(data, base_dir)
+    if errors:
+        for line in errors:
+            print(f"錯誤：{line}", file=sys.stderr)
+        return 1
+    if not data.get("items"):
+        print(f"錯誤：{a.items} 的 items 是空的", file=sys.stderr)
+        return 1
+
+    items = {it["id"]: it for it in data["items"]}
     wanted = a.ids or list(items)
     unknown = [i for i in wanted if i not in items]
     if unknown:

@@ -59,3 +59,45 @@ def test_unreadable_items_exits_1(tmp_path):
     r = run_fp(str(bad))
     assert r.returncode == 1
     assert r.stderr.strip()
+
+
+def _write_items(path, data):
+    path.write_text(json.dumps(data, ensure_ascii=False), encoding="utf-8")
+    return path
+
+
+def test_duplicate_id_exits_1(tmp_page):
+    data = load_items(tmp_page / "items.json")
+    data["items"].append(dict(data["items"][0]))
+    p = _write_items(tmp_page / "dup.json", data)
+    r = run_fp(str(p))
+    assert r.returncode == 1
+    assert "重複" in r.stderr
+    assert "Traceback" not in r.stderr
+
+
+def test_non_list_images_exits_1_without_traceback(tmp_page):
+    data = load_items(tmp_page / "items.json")
+    data["items"][0]["images"] = "x"
+    p = _write_items(tmp_page / "bad.json", data)
+    r = run_fp(str(p))
+    assert r.returncode == 1
+    assert "Traceback" not in r.stderr
+    assert r.stderr.strip()
+
+
+def test_empty_items_exits_1(tmp_page):
+    data = load_items(tmp_page / "items.json")
+    data["items"] = []
+    p = _write_items(tmp_page / "empty.json", data)
+    r = run_fp(str(p))
+    assert r.returncode == 1
+    assert r.stderr.strip()
+
+
+def test_top_level_non_object_exits_1(tmp_path):
+    p = tmp_path / "list.json"
+    p.write_text("[1, 2]", encoding="utf-8")
+    r = run_fp(str(p))
+    assert r.returncode == 1
+    assert r.stderr.strip()
