@@ -1,0 +1,269 @@
+"""合併 replies/r<n>/ 的回覆，產生 decisions-r<n>.json 與 .md。只用標準函式庫。
+
+不修改、不刪除任何回覆檔。
+"""
+import argparse
+import json
+import os
+import re
+import sys
+from datetime import datetime, timezone
+from pathlib import Path
+
+sys.path.insert(0, str(Path(__file__).parent))
+
+from rp_items import FORMAT, item_hash, normalize_name  # noqa: E402
+from rp_replies import ReplyError, load_snapshot, parse_reply_file, validate_reply  # noqa: E402
+
+STATUS_LABEL = {
+    "approved": "全體核准", "approved_with_note": "核准附備註（要照備註修改）", "kept": "維持原樣",
+    "chosen": "已選方向", "none": "都不要", "skipped": "不需要", "supplied": "已補資料",
+    "partial": "補資料不完整", "commented": "只留言", "verify": "查證後再說", "unclear": "看不懂",
+    "discuss": "討論", "disagree": "意見不一致（由決定者定案）", "incomplete": "名單上還有人沒填",
+    "stale": "回覆過期（題目已改）", "missing": "沒人回覆",
+}
+_SAME_NAME_STATUS = {"verify", "unclear", "discuss", "none"}
+_KEEP_STATUS = {"disagree", "stale", "missing"}
+
+
+def _latest_round(page_dir: Path) -> int | None:
+    rounds = [int(m.group(1)) for p in (page_dir / "rounds").glob("r*")
+              if (m := re.fullmatch(r"r(\d+)", p.name)) and (p / "items.json").is_file()]
+    return max(rounds) if rounds else None
+
+
+def _read_replies(page_dir: Path, round_: int, snapshot: dict) -> tuple[list[dict], list[str]]:
+    """回傳（通過驗證的回覆，無法讀取的回覆檔說明）。"""
+    out: list[dict] = []
+    bad: list[str] = []
+    rdir = page_dir / "replies" / f"r{round_}"
+    for path in sorted(rdir.glob("*.json")) if rdir.is_dir() else []:
+        try:
+            reply = parse_reply_file(path.read_bytes())
+            clean, skipped = validate_reply(reply, snapshot)
+        except (OSError, ReplyError) as e:
+            bad.append(f"{path.name}：{e}")
+            continue
+        for s in skipped:
+            bad.append(f"{path.name}：（部分略過）{s}")
+        clean["_file"] = path.name
+        out.append(clean)
+    return out, bad
+
+
+def _answer_filled(ask: dict, value) -> bool:
+    if ask.get("kind") == "links":
+        return isinstance(value, list) and any(isinstance(u, str) and u.strip() for u in value)
+    return isinstance(value, str) and bool(value.strip())
+
+
+def _status_one_choice(item: dict, choice: str, valid: list[dict], answers: dict) -> str:
+    if choice == "approve":
+        return "approved_with_note" if any(r["note"].strip() for r in valid) else "approved"
+    if choice == "keep":
+        return "kept"
+    if choice.startswith("opt:"):
+        return "chosen"
+    if choice == "skip":
+        return "skipped"
+    if choice in _SAME_NAME_STATUS:
+        return choice
+    # choice == ""
+    if item.get("type") == "supply":
+        required = [a for a in item.get("asks", []) if isinstance(a, dict) and a.get("required")]
+        ok = all(_answer_filled(a, answers.get(a.get("id"))) for a in required)
+        return "supplied" if ok else "partial"
+    return "commented"
+
+
+def merge_round(page_dir: Path, round_: int | None = None) -> dict:
+    page_dir = Path(page_dir)
+    if round_ is None:
+        round_ = _latest_round(page_dir)
+        if round_ is None:
+            raise ReplyError("找不到任何輪次快照（rounds/r<n>/items.json）")
+    snapshot = load_snapshot(page_dir, round_)
+    page = snapshot.get("page", {})
+    items = [i for i in snapshot.get("items", []) if isinstance(i, dict) and isinstance(i.get("id"), str)]
+    hashes = {i["id"]: item_hash(i, page_dir) for i in items}
+    respondents = [n for n in page.get("respondents", []) if isinstance(n, str)]
+
+    replies, unreadable = _read_replies(page_dir, round_, snapshot)
+
+    # 填寫者（正規化姓名）
+    people: dict[str, str] = {}      # key -> 顯示姓名
+    rids: dict[str, set] = {}
+    for r in replies:
+        key = normalize_name(r["by"])
+        people.setdefault(key, r["by"])
+        if r["respondent_id"]:
+            rids.setdefault(key, set()).add(r["respondent_id"])
+
+    # 每人每項：at 最新者勝出，其餘為重複
+    per_item: dict[str, dict[str, dict]] = {i["id"]: {} for i in items}
+    dups: dict[str, list[dict]] = {i["id"]: [] for i in items}
+    for r in replies:
+        key = normalize_name(r["by"])
+        for iid, e in r["replies"].items():
+            rec = {"by": r["by"], "respondent_id": r["respondent_id"], "choice": e["choice"],
+                   "note": e["note"], "answers": e["answers"], "at": e["at"], "bulk": e["bulk"],
+                   "hash": e["hash"], "file": r["_file"]}
+            old = per_item[iid].get(key)
+            if old is None:
+                per_item[iid][key] = rec
+            elif rec["at"] >= old["at"]:
+                dups[iid].append(old)
+                per_item[iid][key] = rec
+            else:
+                dups[iid].append(rec)
+
+    resp_keys = {normalize_name(n): n for n in respondents}
+    out_items: dict[str, dict] = {}
+    counts: dict[str, int] = {}
+    for item in items:
+        iid = item["id"]
+        h = hashes[iid]
+        cur = per_item[iid]
+        valid = [r for r in cur.values() if r["hash"] == h]
+        stale = [r for r in cur.values() if r["hash"] != h]
+        choices = {r["choice"] for r in valid}
+        answers: dict = {}
+        for r in sorted(valid, key=lambda r: r["at"]):
+            for k, v in r["answers"].items():
+                answers[k] = v
+
+        if not valid:
+            status, choice = ("stale" if stale else "missing"), None
+        elif len(choices) > 1:
+            status, choice = "disagree", None
+        else:
+            choice = next(iter(choices))
+            status = _status_one_choice(item, choice, valid, answers)
+
+        pending = [n for k, n in resp_keys.items() if k not in {normalize_name(r["by"]) for r in valid}]
+        if pending and status not in _KEEP_STATUS:
+            status = "incomplete"
+
+        counts[status] = counts.get(status, 0) + 1
+        out_items[iid] = {
+            "status": status,
+            "choice": choice,
+            "hash": h,
+            "notes": [{"by": r["by"], "note": r["note"]} for r in valid if r["note"].strip()],
+            "answers": answers,
+            "bulk": any(r["bulk"] for r in valid),
+            "pending": pending,
+            "replies": valid,
+            "stale_replies": stale,
+            "duplicates": dups[iid],
+        }
+
+    submitted = set(people)
+    missing_people = [n for k, n in resp_keys.items() if k not in submitted]
+    unexpected = [n for k, n in people.items() if resp_keys and k not in resp_keys]
+    ambiguous = [{"name": people[k], "respondent_ids": sorted(v)} for k, v in rids.items() if len(v) >= 2]
+
+    return {
+        "format": FORMAT,
+        "page": page.get("id"),
+        "round": round_,
+        "merged_at": datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ"),
+        "people": list(people.values()),
+        "items": out_items,
+        "missing_people": missing_people,
+        "unexpected_people": unexpected,
+        "ambiguous_people": ambiguous,
+        "unreadable_files": unreadable,
+        "counts": counts,
+    }
+
+
+def _md_text(s: str) -> str:
+    return " ".join(str(s).split())
+
+
+def render_markdown(decisions: dict, snapshot: dict) -> str:
+    page = snapshot.get("page", {})
+    items = [i for i in snapshot.get("items", []) if isinstance(i, dict) and i.get("id") in decisions["items"]]
+    lines = [f"# 決定紀錄：{_md_text(page.get('title', decisions.get('page', '')))}（第 {decisions['round']} 輪）", ""]
+    lines.append(f"合併時間：{decisions['merged_at']}　填寫者：{'、'.join(decisions['people']) or '（無）'}")
+    if page.get("decider"):
+        lines.append(f"意見不一致時由 {_md_text(page['decider'])} 決定。")
+    lines += ["", "## 統計", ""]
+    for st, n in sorted(decisions["counts"].items(), key=lambda kv: -kv[1]):
+        lines.append(f"- {STATUS_LABEL.get(st, st)}（{st}）：{n}")
+    if decisions["missing_people"]:
+        lines.append(f"- 名單上沒交回覆的人：{'、'.join(decisions['missing_people'])}")
+
+    groups = [g for g in snapshot.get("groups", []) if isinstance(g, dict)]
+    sections = [(g.get("id"), g.get("title", "")) for g in groups] + [(None, "未分組")]
+    for gid, gtitle in sections:
+        rows = [i for i in items if i.get("group") == gid] if gid else \
+               [i for i in items if i.get("group") not in {g.get("id") for g in groups}]
+        if not rows:
+            continue
+        lines += ["", f"## {_md_text(gtitle)}", ""]
+        for i in rows:
+            d = decisions["items"][i["id"]]
+            st = d["status"]
+            lines.append(f"### {i['id']}　{_md_text(i.get('where', ''))}　→ {STATUS_LABEL.get(st, st)}（{st}）")
+            lines.append(f"問題：{_md_text(i.get('question', ''))}")
+            for r in d["replies"]:
+                bulk = "　[批次]" if r["bulk"] else ""
+                note = f"　備註：{_md_text(r['note'])}" if r["note"].strip() else ""
+                ans = f"　回答：{json.dumps(r['answers'], ensure_ascii=False)}" if r["answers"] else ""
+                lines.append(f"- {_md_text(r['by'])}：{r['choice'] or '（只留言）'}{bulk}{note}{ans}")
+            for r in d["stale_replies"]:
+                lines.append(f"- {_md_text(r['by'])}：{r['choice'] or '（只留言）'}　[過期，不計]")
+            if d["pending"]:
+                lines.append(f"- 還沒填：{'、'.join(d['pending'])}")
+            lines.append("")
+
+    dup_rows = [(iid, r) for iid, d in decisions["items"].items() for r in d["duplicates"]]
+    lines += ["## 重複回覆（已被同一人較新的回覆取代，原始檔仍保留）", ""]
+    lines += [f"- {iid}：{_md_text(r['by'])} {r['at']} {r['choice'] or '（只留言）'}（{r['file']}）"
+              for iid, r in dup_rows] or ["（無）"]
+    lines += ["", "## 名單外填寫者", ""]
+    lines += [f"- {_md_text(n)}" for n in decisions["unexpected_people"]] or ["（無）"]
+    lines += ["", "## 需要核對的填寫者", ""]
+    lines += [f"- {_md_text(a['name'])}：同一姓名有多個填寫者代號（{'、'.join(a['respondent_ids'])}），"
+              "可能是換電腦，也可能是同名的兩人" for a in decisions["ambiguous_people"]] or ["（無）"]
+    lines += ["", "全部填寫者姓名（請核對是否有人用了不同寫法）：" + ("、".join(decisions["people"]) or "（無）")]
+    if decisions["unreadable_files"]:
+        lines += ["", "## 無法讀取的回覆檔", ""]
+        lines += [f"- {_md_text(s)}" for s in decisions["unreadable_files"]]
+    return "\n".join(lines) + "\n"
+
+
+def _write_atomic(path: Path, text: str) -> None:
+    tmp = path.with_name(path.name + ".tmp")
+    try:
+        tmp.write_text(text, encoding="utf-8")
+        os.replace(tmp, path)
+    finally:
+        if tmp.exists():
+            tmp.unlink()
+
+
+def main(argv=None) -> int:
+    sys.stdout.reconfigure(encoding="utf-8")
+    sys.stderr.reconfigure(encoding="utf-8")
+    ap = argparse.ArgumentParser(description="合併回覆，產生 decisions-r<n>.json 與 .md")
+    ap.add_argument("page_dir", type=Path)
+    ap.add_argument("--round", type=int)
+    a = ap.parse_args(argv)
+    try:
+        d = merge_round(a.page_dir, a.round)
+        snap = load_snapshot(a.page_dir, d["round"])
+        _write_atomic(a.page_dir / f"decisions-r{d['round']}.json",
+                      json.dumps(d, ensure_ascii=False, indent=2) + "\n")
+        _write_atomic(a.page_dir / f"decisions-r{d['round']}.md", render_markdown(d, snap))
+    except (OSError, ReplyError) as e:
+        print(f"失敗：{e}", file=sys.stderr)
+        return 1
+    print(json.dumps(d["counts"], ensure_ascii=False))
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())
