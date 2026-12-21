@@ -1,0 +1,199 @@
+import json
+import re
+from pathlib import Path
+
+import pytest
+
+import readback
+import rp_replies
+from build import build_page
+from rp_replies import ReplyError, parse_reply_file, reply_filename, write_reply
+
+FIXTURES = Path(__file__).parent / "fixtures"
+
+
+def _reply(**over):
+    r = {
+        "format": "reply-page/1", "page": "demo-check", "round": 1, "by": "王老師",
+        "respondent_id": "b7e1c0a4f2d94e3a", "source": "file", "exported_at": "2026-12-21T10:00:00Z",
+        "replies": {
+            "a-1": {"choice": "approve", "note": "", "answers": {}, "hash": "a1b2c3d4e5f60718",
+                    "at": "2026-12-21T09:58:00Z", "bulk": False},
+            "s-1": {"choice": "", "note": "x", "answers": {"img": ["https://example.com/a.png"], "credit": "自拍"},
+                    "hash": "0000000000000000", "at": "2026-12-21T09:59:00Z", "bulk": False},
+        },
+    }
+    r.update(over)
+    return r
+
+
+def _write(tmp_path, reply, name="in.json"):
+    p = tmp_path / name
+    p.write_text(json.dumps(reply, ensure_ascii=False), encoding="utf-8")
+    return p
+
+
+def _run(page, *inputs, extra=()):
+    return readback.main([str(page), *map(str, inputs), *extra])
+
+
+def _files(page, rnd=1):
+    d = page / "replies" / f"r{rnd}"
+    return sorted(d.glob("*.json")) if d.exists() else []
+
+
+def test_readback_reply_file_roundtrip(tmp_page, tmp_path):
+    build_page(tmp_page)
+    reply = _reply()
+    assert _run(tmp_page, _write(tmp_path, reply)) == 0
+    files = _files(tmp_page)
+    assert len(files) == 1
+    assert json.loads(files[0].read_text(encoding="utf-8")) == reply
+
+
+def test_readback_old_round_after_new_build(tmp_page, tmp_path):
+    build_page(tmp_page)
+    data = json.loads((tmp_page / "items.json").read_text(encoding="utf-8"))
+    data["page"]["round"] = 2
+    data["items"][0]["after"] = "改過的句子。"
+    (tmp_page / "items.json").write_text(json.dumps(data, ensure_ascii=False), encoding="utf-8")
+    build_page(tmp_page)
+    assert _run(tmp_page, _write(tmp_path, _reply())) == 0
+    files = _files(tmp_page, 1)
+    assert len(files) == 1
+    assert set(json.loads(files[0].read_text(encoding="utf-8"))["replies"]) == {"a-1", "s-1"}
+    assert _files(tmp_page, 2) == []
+
+
+def test_readback_filename_ignores_name(tmp_page, tmp_path):
+    build_page(tmp_page)
+    assert _run(tmp_page, _write(tmp_path, _reply(by="..\\..\\items"))) == 0
+    files = _files(tmp_page)
+    assert len(files) == 1
+    assert re.fullmatch(r"r1-[0-9a-f]{8}-file-[0-9a-f]{8}\.json", files[0].name)
+    assert files[0].parent == tmp_page / "replies" / "r1"
+    assert sorted(p.name for p in tmp_page.glob("*.json")) == ["items.json"]
+    assert (tmp_page / "replies" / "r1").exists()
+
+
+def test_filename_sanitizes_hostile_respondent_id():
+    name = reply_filename(_reply(respondent_id="../..\\x"))
+    assert re.fullmatch(r"r1-[A-Za-z0-9]{1,8}-file-[0-9a-f]{8}\.json", name)
+    assert re.fullmatch(r"r1-anon-file-[0-9a-f]{8}\.json", reply_filename(_reply(respondent_id="")))
+
+
+def test_unknown_ids_and_choices_skipped(tmp_page, tmp_path, capsys):
+    build_page(tmp_page)
+    r = _reply()
+    r["replies"]["nope"] = {"choice": "approve"}
+    r["replies"]["a-1"]["choice"] = "opt:x"
+    r["replies"]["c-1"] = {"choice": "opt:merge", "note": "", "answers": {}, "hash": "", "at": "", "bulk": False}
+    assert _run(tmp_page, _write(tmp_path, r)) == 0
+    out = capsys.readouterr().out
+    assert "nope" in out and "a-1" in out
+    saved = json.loads(_files(tmp_page)[0].read_text(encoding="utf-8"))
+    assert set(saved["replies"]) == {"s-1", "c-1"}
+
+
+def test_non_https_link_dropped(tmp_page, tmp_path, capsys):
+    build_page(tmp_page)
+    r = _reply()
+    r["replies"]["s-1"]["answers"]["img"] = ["javascript:x", "HTTPS://ok.example/a", "http://x"]
+    r["replies"]["s-1"]["answers"]["bogus"] = "z"
+    assert _run(tmp_page, _write(tmp_path, r)) == 0
+    out = capsys.readouterr().out
+    assert "javascript:x" in out and "bogus" in out
+    saved = json.loads(_files(tmp_page)[0].read_text(encoding="utf-8"))
+    assert saved["replies"]["s-1"]["answers"] == {"img": ["HTTPS://ok.example/a"], "credit": "自拍"}
+
+
+def test_oversize_file_rejected(tmp_page, tmp_path):
+    build_page(tmp_page)
+    p = tmp_path / "big.json"
+    p.write_bytes(b" " * (2 * 1024 * 1024 + 1))
+    assert _run(tmp_page, p) == 1
+    assert _files(tmp_page) == []
+    with pytest.raises(ReplyError):
+        parse_reply_file(b" " * (2 * 1024 * 1024 + 1))
+
+
+def test_wrong_page_or_missing_round_rejected(tmp_page, tmp_path):
+    build_page(tmp_page)
+    assert _run(tmp_page, _write(tmp_path, _reply(page="other"))) == 1
+    assert _run(tmp_page, _write(tmp_path, _reply(round=7), "r7.json")) == 1
+    assert _run(tmp_page, _write(tmp_path, _reply(format="x/9"), "f.json")) == 1
+    assert _files(tmp_page) == [] and not (tmp_page / "replies" / "r7").exists()
+
+
+def test_proto_keys_are_plain_data(tmp_page, tmp_path, capsys):
+    build_page(tmp_page)
+    raw = json.dumps(_reply()).replace('"replies": {', '"replies": {"__proto__": {"choice": "approve"}, ', 1)
+    p = tmp_path / "p.json"
+    p.write_text(raw, encoding="utf-8")
+    assert _run(tmp_page, p) == 0
+    assert "__proto__" in capsys.readouterr().out
+    assert set(json.loads(_files(tmp_page)[0].read_text(encoding="utf-8"))["replies"]) == {"a-1", "s-1"}
+
+
+def test_db_export_split_per_person(tmp_page):
+    build_page(tmp_page)
+    assert _run(tmp_page, FIXTURES / "dblist_sample.jsonl") == 0
+    files = _files(tmp_page)
+    assert len(files) == 2
+    saved = [json.loads(f.read_text(encoding="utf-8")) for f in files]
+    assert all(s["source"] == "artifact" for s in saved)
+    assert {s["by"] for s in saved} == {"王老師", "李老師"}
+    assert {len(s["replies"]) for s in saved} == {1, 2}
+
+
+def test_db_export_pages_combined_and_bad_lines(tmp_page, tmp_path, capsys):
+    build_page(tmp_page)
+    lines = (FIXTURES / "dblist_sample.jsonl").read_text(encoding="utf-8").splitlines()
+    a = tmp_path / "p1.jsonl"
+    b = tmp_path / "p2.jsonl"
+    a.write_text(lines[0] + "\n", encoding="utf-8")
+    extra = json.dumps({"id": "ghost~b7e1c0a4", "data": {"choice": "approve", "by": "王老師",
+                                                         "respondent_id": "b7e1c0a4f2d94e3a"}})
+    b.write_text("\n".join([lines[1], extra, ""]), encoding="utf-8")
+    assert _run(tmp_page, a, b) == 0
+    files = _files(tmp_page)
+    assert len(files) == 1
+    assert set(json.loads(files[0].read_text(encoding="utf-8"))["replies"]) == {"a-1", "c-1"}
+    assert "ghost" in capsys.readouterr().out
+    bad = tmp_path / "bad.jsonl"
+    bad.write_text(lines[0] + "\n{not json\n", encoding="utf-8")
+    assert _run(tmp_page, bad) == 1
+
+
+def test_same_content_not_duplicated(tmp_page, tmp_path):
+    build_page(tmp_page)
+    p = _write(tmp_path, _reply())
+    assert _run(tmp_page, p) == 0
+    assert _run(tmp_page, p) == 0
+    assert len(_files(tmp_page)) == 1
+    assert not list((tmp_page / "replies" / "r1").glob("*.tmp"))
+
+
+def test_changed_content_not_overwritten(tmp_page, tmp_path):
+    build_page(tmp_page)
+    assert _run(tmp_page, _write(tmp_path, _reply())) == 0
+    first = _files(tmp_page)[0]
+    before = first.read_bytes()
+    changed = _reply()
+    changed["replies"]["a-1"]["choice"] = "keep"
+    assert _run(tmp_page, _write(tmp_path, changed, "two.json")) == 0
+    assert len(_files(tmp_page)) == 2
+    assert first.read_bytes() == before
+
+
+def test_name_collision_gets_suffix(tmp_page, monkeypatch):
+    build_page(tmp_page)
+    monkeypatch.setattr(rp_replies, "reply_filename", lambda r: "r1-abcd1234-file-deadbeef.json")
+    r1 = _reply()
+    r2 = _reply(by="別人")
+    p1 = write_reply(tmp_page, r1)
+    p2 = write_reply(tmp_page, r2)
+    assert p1.name == "r1-abcd1234-file-deadbeef.json"
+    assert p2.name == "r1-abcd1234-file-deadbeef-2.json"
+    assert write_reply(tmp_page, r2) is None
+    assert json.loads(p1.read_text(encoding="utf-8"))["by"] == "王老師"
