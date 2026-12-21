@@ -636,3 +636,61 @@ def test_others_count_excludes_docs_with_own_respondent_id(browser_page, page_ht
     settle(p)
     assert "另有" not in card(p, "a-1").inner_text()
     assert "另有 1 人已回覆" in card(p, "a-2").inner_text()
+
+
+def _rename(p, name):
+    p.click('#rp-who [data-action="edit-name"]')
+    p.fill("#rp-name", name)
+    p.click('#rp-identity [data-action="save-name"]')
+
+
+def test_rename_adopts_newer_doc_and_rename_back_keeps_it(browser_page, page_html):
+    """舊的資料遺失路徑 (a)：改名採用新姓名較新的回覆，再改回原名也不會蓋掉它。"""
+    p = browser_page
+    h = item_hashes(page_html)
+    install(p, userNull=True)
+    p.goto(page_html)
+    p.wait_for_function("window.__fake.snapshots > 0")
+    p.fill("#rp-name", "甲")
+    p.click('#rp-identity [data-action="save-name"]')
+    cloud_ready(p)
+    click(p, "a-1", "approve")  # t1
+    p.wait_for_function(f"!!window.__fake.docs['r1/a-1~{name_code('甲')}']")
+    settle(p)
+    later_than(p, p.evaluate("RP.state['a-1'].at"))
+    t2 = p.evaluate("new Date().toISOString()")
+    other = doc(h, "a-1", choice="keep", at=t2, by="乙", respondent_id="fedcba9876543210")
+    p.evaluate("([path, d]) => window.__fake.seed(path, d)", [f"r1/a-1~{name_code('乙')}", other])
+    settle(p)
+    _rename(p, "乙")
+    settle(p)
+    assert p.evaluate("RP.state['a-1'].choice") == "keep"
+    assert fake_doc(p, f"r1/a-1~{name_code('乙')}") == other
+    _rename(p, "甲")
+    settle(p)
+    assert fake_doc(p, f"r1/a-1~{name_code('乙')}") == other
+    assert p.evaluate("RP.state['a-1'].choice") == "keep"
+
+
+def test_rename_before_first_server_snapshot_adopts_newer_doc(browser_page, page_html):
+    """舊的資料遺失路徑 (b)：還沒收到伺服器快照時改名，不會蓋掉新姓名在伺服器上較新的回覆。"""
+    p = browser_page
+    h = item_hashes(page_html)
+    newer = doc(h, "a-1", choice="keep", at=FUTURE, by="乙", respondent_id="fedcba9876543210")
+    target = f"r1/a-1~{name_code('乙')}"
+    install(p, userNull=True, manualSnapshots=True, docs={target: newer})
+    p.goto(page_html)
+    p.wait_for_function("window.__fake.useCalls.includes('user')")
+    p.fill("#rp-name", "甲")
+    p.click('#rp-identity [data-action="save-name"]')
+    cloud_ready(p)
+    click(p, "a-1", "approve")
+    settle(p)
+    _rename(p, "乙")  # 還沒收到任何伺服器快照
+    settle(p)
+    assert target not in p.evaluate("window.__fake.sets.map(s => s.path)")
+    p.evaluate("window.__fake.emitServer('r1')")
+    p.wait_for_function("RP.state['a-1'].choice === 'keep'")
+    settle(p)
+    assert target not in p.evaluate("window.__fake.sets.map(s => s.path)")
+    assert fake_doc(p, target) == newer

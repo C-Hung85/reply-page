@@ -408,6 +408,7 @@ def test_same_respondent_id_under_two_names_is_flagged(page):
     md = merge.render_markdown(d, load_snapshot(page, 1))
     sec = md.split("## 需要核對的填寫者")[1]
     assert "可能是同一人改名" in sec and "rid-0001" in sec and "甲" in sec and "乙" in sec
+    assert "確認前" in sec and "姓名都算" in sec
 
 
 def test_same_respondent_id_only_in_tombstone_is_not_flagged(page):

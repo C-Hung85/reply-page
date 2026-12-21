@@ -285,7 +285,7 @@ def render_markdown(decisions: dict, snapshot: dict) -> str:
     lines += [f"- {_md_text(a['name'])}：同一姓名有多個填寫者代號（{'、'.join(_md_text(x) for x in a['respondent_ids'])}），"
               "可能是換電腦，也可能是同名的兩人" if "name" in a else
               f"- 填寫者代號 {_md_text(a['respondent_id'])} 用過多個姓名（{'、'.join(_md_text(n) for n in a['names'])}），"
-              "可能是同一人改名" for a in decisions["ambiguous_people"]] or ["（無）"]
+              "可能是同一人改名；確認前，統計、填寫者與「還沒填」名單會把這幾個姓名都算進去" for a in decisions["ambiguous_people"]] or ["（無）"]
     lines += ["", "全部填寫者姓名（請核對是否有人用了不同寫法）：" + ("、".join(_md_text(n) for n in decisions["people"]) or "（無）")]
     if decisions["unreadable_files"]:
         lines += ["", "## 無法讀取的回覆檔", ""]
