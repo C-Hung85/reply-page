@@ -261,6 +261,7 @@ summary { cursor: pointer; min-height: 32px; padding: 4px 0; }
     viewGroup: "顯示方式", viewPair: "並排", viewSingle: "單張",
     dirGroup: "排列", dirSide: "左右", dirStack: "上下",
     fitGroup: "大小", fitFit: "符合視窗", fitActual: "原始大小",
+    paneLabel: function (name) { return name + "（Shift 加左右鍵可左右捲動）"; },
     pickA: "第一張的版本", pickB: "第二張的版本",
     prevShot: "上一個視角", nextShot: "下一個視角", close: "關閉",
     pick: function (s) { return "選「" + s + "」"; },
@@ -599,6 +600,7 @@ summary { cursor: pointer; min-height: 32px; padding: 4px 0; }
   }
 
   // ===== 6c. 放大比較 =====
+  var PAN_STEP = 80;  // Shift 加左右鍵一次捲動的距離（px）
   var canZoom = typeof document.createElement("dialog").showModal === "function";
   var viewer = null;  // 放大層的元素，第一次開啟時建立
   var view = null;    // 開啟中的狀態
@@ -619,6 +621,8 @@ summary { cursor: pointer; min-height: 32px; padding: 4px 0; }
     var other = current !== "before" && keys.indexOf(current) >= 0 ? current : chosenOption(it);
     return ["before", keys.indexOf(other) >= 0 ? other : keys[1]];
   }
+  // 只有一個版本時固定單張；view.mode 保留讀者選的顯示方式
+  function isSingle() { return view.mode === "single" || view.vers.length < 2; }
   function nameOf(key) { return view.vers.filter(function (v) { return v.key === key; })[0].name; }
   function announce(text) { viewer.live.textContent = text; }
 
@@ -714,8 +718,10 @@ summary { cursor: pointer; min-height: 32px; padding: 4px 0; }
     view.vers = versionsOf(it, shot);
     var keys = view.vers.map(keyOf), p = view.pair;
     if (keys.indexOf(view.one) < 0) view.one = keys[keys[0] === "before" && keys.length > 1 ? 1 : 0];
-    if (!p || keys.indexOf(p[0]) < 0 || keys.indexOf(p[1]) < 0) view.pair = defaultPair(it, keys, view.one);
-    if (keys.length < 2) view.mode = "single";
+    // 只有一個版本的視角不改讀者挑的兩個版本
+    if (keys.length > 1 && (!p || keys.indexOf(p[0]) < 0 || keys.indexOf(p[1]) < 0)) {
+      view.pair = defaultPair(it, keys, view.one);
+    }
     if (!view.dirPicked) view.dir = wideQuery.matches && shot.layout !== "stack" ? "side" : "stack";
     viewer.title.textContent = STR.shotPos(shot.label, index + 1, total);
     viewer.node.setAttribute("aria-label", STR.viewerName(it.where, viewer.title.textContent));
@@ -746,23 +752,38 @@ summary { cursor: pointer; min-height: 32px; padding: 4px 0; }
   }
   // 左右鍵：單張時換版本；並排時換第二張（跳過第一張正在顯示的版本）
   function stepVersion(d) {
-    var keys = view.vers.map(keyOf), n = keys.length;
-    var cur = view.mode === "single" ? view.one : view.pair[1];
+    var keys = view.vers.map(keyOf), n = keys.length, single = isSingle();
+    var cur = single ? view.one : view.pair[1];
     var i = keys.indexOf(cur);
-    do { i = (i + d + n) % n; } while (view.mode === "pair" && keys[i] === view.pair[0]);
+    do { i = (i + d + n) % n; } while (!single && keys[i] === view.pair[0]);
     if (keys[i] === cur) return;
-    if (view.mode === "single") view.one = keys[i];
+    if (single) view.one = keys[i];
     else view.pair[1] = keys[i];
     renderViewer();
     announce(nameOf(keys[i]));
   }
 
   function posOf(box) { return { x: box.scrollLeft, y: box.scrollTop }; }
-  // 由程式設定捲動位置；rpEcho 讓隨後的 scroll 事件不再回傳給另一欄
+  // view.pos 是讀者要看的位置；各欄只有顯示時收斂到自己的圖片範圍。rpAt 記下欄位實際停在哪裡
   function placeScroll(box) {
     box.scrollLeft = view.pos.x;
     box.scrollTop = view.pos.y;
-    box.rpEcho = posOf(box);
+    box.rpAt = posOf(box);
+  }
+  // 只採用讀者在這一欄實際移動的軸；回傳是否有移動
+  function takeScroll(box) {
+    if (!box.rpActual || box.rpLoading) return false;
+    var now = posOf(box), x = now.x !== box.rpAt.x, y = now.y !== box.rpAt.y;
+    if (x) view.pos.x = now.x;
+    if (y) view.pos.y = now.y;
+    box.rpAt = now;
+    return x || y;
+  }
+  function followScroll(box) {
+    if (!takeScroll(box)) return;
+    Array.prototype.forEach.call(viewer.panes.querySelectorAll(".rv-scroll"), function (other) {
+      if (other !== box && !other.rpLoading) placeScroll(other);
+    });
   }
   function buildPane(shot, v) {
     var actual = view.fit === "actual";
@@ -771,7 +792,7 @@ summary { cursor: pointer; min-height: 32px; padding: 4px 0; }
     if (actual) {
       box.setAttribute("tabindex", "0");
       box.setAttribute("role", "group");
-      box.setAttribute("aria-label", v.name);
+      box.setAttribute("aria-label", STR.paneLabel(v.name));
     }
     var im = el("img", { alt: STR.shotAlt(shot.label, v.name) });
     box.rpActual = actual;
@@ -779,31 +800,18 @@ summary { cursor: pointer; min-height: 32px; padding: 4px 0; }
     im.addEventListener("load", function () {
       if (!view || !viewer.panes.contains(box)) return;
       box.rpLoading = false;
-      if (!actual) return;
-      placeScroll(box);
-      // 單張時以實際（收斂到圖片範圍內）的位置為準；並排時較矮的一欄不改共用位置
-      if (view.mode === "single") view.pos = posOf(box);
+      if (actual) placeScroll(box);
     });
     im.addEventListener("error", function () {
       box.replaceChild(el("div", { class: "rp-broken", text: STR.shotFail(shot.label, v.name) }), im);
     });
-    box.addEventListener("scroll", function () {
-      var echo = box.rpEcho;
-      box.rpEcho = null;
-      if (!view || !actual || box.rpLoading) return;
-      var now = posOf(box);
-      if (echo && echo.x === now.x && echo.y === now.y) return;
-      view.pos = now;
-      Array.prototype.forEach.call(viewer.panes.querySelectorAll(".rv-scroll"), function (other) {
-        if (other !== box && !other.rpLoading) placeScroll(other);
-      });
-    });
+    box.addEventListener("scroll", function () { if (view) followScroll(box); });
     im.src = v.src;
     box.appendChild(im);
     return el("div", { class: "rv-pane", "data-ver": v.key }, [el("div", { class: "rv-name", text: v.name }), box]);
   }
   function renderViewer() {
-    var shot = view.it.shots[view.index], single = view.mode === "single";
+    var shot = view.it.shots[view.index], single = isSingle();
     function press(parent, attr, value) {
       Array.prototype.forEach.call(parent.querySelectorAll("button"), function (b) {
         b.setAttribute("aria-pressed", b.getAttribute(attr) === value ? "true" : "false");
@@ -816,10 +824,10 @@ summary { cursor: pointer; min-height: 32px; padding: 4px 0; }
     viewer.modes.hidden = view.vers.length < 2;
     viewer.dirs.hidden = viewer.pickRow.hidden = single;
     viewer.switches.hidden = !single;
-    viewer.picks.forEach(function (sel, i) { sel.value = view.pair[i]; });
-    // 單張原始大小：重建前記下目前位置（scroll 事件可能還沒送到）
+    if (!single) viewer.picks.forEach(function (sel, i) { sel.value = view.pair[i]; });
+    // 重建前收下還沒送到 scroll 事件的移動
     var old = viewer.panes.querySelectorAll(".rv-scroll");
-    if (old.length === 1 && old[0].rpActual && !old[0].rpLoading) view.pos = posOf(old[0]);
+    Array.prototype.forEach.call(old, takeScroll);
     var focused = Array.prototype.indexOf.call(old, document.activeElement);
     viewer.panes.textContent = "";
     viewer.panes.setAttribute("data-dir", view.dir);
@@ -848,7 +856,19 @@ summary { cursor: pointer; min-height: 32px; padding: 4px 0; }
     if (e.altKey || e.ctrlKey || e.metaKey || e.target.tagName === "SELECT") return;
     if (e.key !== "ArrowLeft" && e.key !== "ArrowRight") return;
     e.preventDefault();
-    stepVersion(e.key === "ArrowLeft" ? -1 : 1);
+    var d = e.key === "ArrowLeft" ? -1 : 1;
+    if (e.shiftKey) panPane(d);
+    else stepVersion(d);
+  }
+  // 原始大小時左右捲動焦點所在的欄位；焦點不在欄位上時是右側（或唯一）的欄位
+  function panPane(d) {
+    if (view.fit !== "actual") return;
+    var boxes = viewer.panes.querySelectorAll(".rv-scroll");
+    var i = Array.prototype.indexOf.call(boxes, document.activeElement);
+    var box = boxes[i < 0 ? boxes.length - 1 : i];
+    if (box.rpLoading) return;
+    box.scrollLeft += d * PAN_STEP;
+    followScroll(box);
   }
 
   function buildCard(it) {

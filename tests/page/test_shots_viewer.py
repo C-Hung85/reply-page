@@ -223,7 +223,8 @@ def test_viewer_different_heights(browser_page, make):
     assert pos(p) == [0, short_max]
     click(p, 'button[data-show="after"]')
     loaded(p)
-    assert pos(p) == [0, short_max] and errors == []
+    # 只有顯示收斂到矮圖範圍，記住的位置不變
+    assert pos(p) == [0, 1500] and errors == []
 
 
 def test_prev_next_shot(browser_page, make):
@@ -427,3 +428,76 @@ def test_focused_pane_keeps_focus_when_switching(browser_page, make):
     p.keyboard.press("ArrowRight")
     assert panes(p) == ["before", "opt:b"]
     assert p.evaluate("document.activeElement === document.querySelectorAll('#rp-viewer .rv-scroll')[1]")
+
+
+def frames(p):
+    p.evaluate("() => new Promise(r => requestAnimationFrame(() => requestAnimationFrame(r)))")
+
+
+@pytest.mark.parametrize("short", ["before", "after"])
+def test_scrolling_shorter_pane_keeps_taller_position(browser_page, make, short):
+    p = browser_page
+    name = f"shots/r1/p-1/0.{short}.png"
+    make([approve()], {"p-1": {"size": (1280, 3000)}}, files={name: png("short", 1280, 500)})
+    zoom(p, "p-1")
+    click(p, 'button[data-fit="actual"]')
+    loaded(p)
+    low, tall = (0, 1) if short == "before" else (1, 0)
+    scroll(p, tall, 0, 1500)
+    frames(p)
+    scroll(p, low, 100, 0)  # 矮的一欄只左右移動
+    wait_pos(p, tall, 100, 1500)
+    frames(p)
+    assert pos(p, tall) == [100, 1500] and pos(p, low) == [100, 0]
+    scroll(p, tall, 40, 1500)  # 反方向：高的一欄左右移動，矮的一欄跟著
+    wait_pos(p, low, 40, 0)
+    frames(p)
+    assert pos(p, tall) == [40, 1500]
+
+
+def test_shift_arrows_pan_and_sync(browser_page, make):
+    p = browser_page
+    make([choose()], {"c-1": {"size": TALL}})
+    zoom(p, "c-1")
+    click(p, 'button[data-fit="actual"]')
+    loaded(p)
+    label = viewer(p).locator(".rv-scroll").nth(1).get_attribute("aria-label")
+    assert label == "方案 A（Shift 加左右鍵可左右捲動）"
+    p.locator("#rp-viewer [data-action='close']").focus()
+    p.keyboard.press("Shift+ArrowRight")  # 沒有欄位在焦點上：移右側，另一欄同步
+    wait_pos(p, 1, 80, 0)
+    wait_pos(p, 0, 80, 0)
+    viewer(p).locator(".rv-scroll").nth(0).focus()
+    p.keyboard.press("Shift+ArrowRight")
+    wait_pos(p, 0, 160, 0)
+    wait_pos(p, 1, 160, 0)
+    p.keyboard.press("Shift+ArrowLeft")
+    wait_pos(p, 1, 80, 0)
+    assert panes(p) == ["before", "opt:a"]  # 版本沒有切換
+    click(p, 'button[data-view="single"]')
+    loaded(p)
+    edge = viewer(p).locator(".rv-scroll").evaluate("e => e.scrollWidth - e.clientWidth")
+    assert 0 < edge < 80 and pos(p) == [edge, 0]  # 單張較寬：只顯示收斂到圖片範圍
+    p.keyboard.press("Shift+ArrowLeft")
+    wait_pos(p, 0, 0, 0)
+    click(p, 'button[data-fit="fit"]')
+    p.keyboard.press("Shift+ArrowRight")
+    assert panes(p) == ["opt:a"]
+
+
+def test_single_version_shot_keeps_chosen_view(browser_page, make):
+    p = browser_page
+    errors = []
+    p.on("pageerror", lambda e: errors.append(str(e)))
+    make([choose(options=THREE[:1])], {"c-1": {"labels": ("手機", "桌面")}},
+         tweak=lambda d: d["items"][0]["shots"][0].pop("before"))
+    zoom(p, "c-1")  # 第一組只有一個版本
+    assert panes(p) == ["opt:a"]
+    assert not viewer(p).locator('button[data-view="pair"]').is_visible()
+    assert not viewer(p).locator('select[data-pick="a"]').is_visible()
+    click(p, 'button[data-nav="next"]')
+    assert panes(p) == ["before", "opt:a"] and pressed_in(p, "data-view") == ["pair"]
+    click(p, 'button[data-nav="next"]')
+    assert panes(p) == ["opt:a"]
+    click(p, 'button[data-nav="next"]')
+    assert panes(p) == ["before", "opt:a"] and errors == []
