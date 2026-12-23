@@ -1,13 +1,17 @@
 """修改檔的指紋計算（stamp）、核對（check）與套用（apply）。只用標準函式庫並呼叫 git。
 
-stamp 寫 items.json；apply 寫 --repo 所在的 git 工作目錄。
+stamp 寫 items.json；apply 寫 --repo 所在的 git 工作目錄，套用期間在 git dir 下保留一份備份。
 """
 import argparse
 import hashlib
 import json
 import os
+import re
+import shutil
 import subprocess
 import sys
+import tempfile
+import time
 from dataclasses import dataclass
 from pathlib import Path
 
@@ -19,6 +23,12 @@ from rp_replies import ReplyError, load_snapshot  # noqa: E402
 RESULT_LABEL = {"ok": "通過", "patch-changed": "修改檔變了", "source-changed": "原始碼變了"}
 # 不讓使用者的 git 設定改寫或拒收修改檔內容
 _APPLY = ["apply", "--whitespace=nowarn"]
+_BACKUP_PREFIX = "reply-page-backup-"
+# 一次傳給 git 的路徑字元數上限（Windows 單一命令列上限為 32767）
+_ARGS_LIMIT = 8000
+# 修改檔標頭裡表示符號連結的權限模式
+_SYMLINK_MODE = re.compile(
+    rb"^(?:(?:new file|deleted file|old|new) mode|index [0-9a-f]+\.\.[0-9a-f]+) 120000\r?$", re.M)
 
 
 class SourceError(Exception):
@@ -37,8 +47,10 @@ def _run(cwd: Path, args: list[str], data: bytes | None = None) -> subprocess.Co
     cmd = ["git", "-C", str(cwd), "--literal-pathspecs", *args]
     try:
         return subprocess.run(cmd, input=data if data is not None else b"", capture_output=True)
-    except FileNotFoundError:
-        raise SourceError("找不到 git（PATH 上沒有）")
+    except OSError as e:
+        if shutil.which("git") is None:
+            raise SourceError("找不到 git（PATH 上沒有）")
+        raise SourceError(f"無法執行 git：{e}")
 
 
 def _text(raw: bytes) -> str:
@@ -59,8 +71,29 @@ def _toplevel(repo: Path) -> Path:
     return Path(_text(r.stdout).rstrip("\r\n"))
 
 
+def _chunks(paths: list[str]):
+    chunk, size = [], 0
+    for path in paths:
+        if chunk and size + len(path) + 3 > _ARGS_LIMIT:
+            yield chunk
+            chunk, size = [], 0
+        chunk.append(path)
+        size += len(path) + 3
+    if chunk:
+        yield chunk
+
+
+def _parents(rel: str) -> list[str]:
+    """路徑的各層上層資料夾（由外而內），不含 repo 最上層。"""
+    parts = rel.split("/")
+    return ["/".join(parts[:n]) for n in range(1, len(parts))]
+
+
 def patch_paths(patch: Path, repo: Path) -> list[str]:
-    """修改檔涉及的檔案（相對於 repo 最上層，含新增與刪除）。含改名或複製紀錄的修改檔拒收。"""
+    """修改檔涉及的檔案（相對於 repo 最上層，含新增與刪除）。
+
+    含改名或複製紀錄、或涉及符號連結的修改檔拒收。
+    """
     patch = Path(patch).resolve()
     try:
         content = patch.read_bytes()
@@ -68,8 +101,16 @@ def patch_paths(patch: Path, repo: Path) -> list[str]:
         raise SourceError(f"讀不到修改檔 {patch}：{e}")
     if any(line.startswith((b"rename from ", b"copy from ")) for line in content.split(b"\n")):
         raise SourceError(f"修改檔含改名或複製紀錄：{patch.name}；請用 git diff --binary --no-renames 重新產生")
-    out = _git(_toplevel(repo), *_APPLY, "--numstat", "-z", str(patch))
-    return [record.split("\t", 2)[2] for record in out.split("\0") if record]
+    if _SYMLINK_MODE.search(content):
+        raise SourceError(f"修改檔涉及符號連結，不支援：{patch.name}")
+    top = _toplevel(repo)
+    out = _git(top, *_APPLY, "--numstat", "-z", str(patch))
+    paths = [record.split("\t", 2)[2] for record in out.split("\0") if record]
+    for path in paths:
+        for part in [*_parents(path), path]:
+            if (top / part).is_symlink():
+                raise SourceError(f"修改檔涉及符號連結，不支援：{part}")
+    return paths
 
 
 def base_hash(paths: list[str], repo: Path) -> str:
@@ -77,10 +118,11 @@ def base_hash(paths: list[str], repo: Path) -> str:
     top = _toplevel(repo)
     paths = sorted(set(paths))
     modes = {}
-    for record in _git(top, "ls-files", "-s", "-z", "--", *paths).split("\0"):
-        if record:
-            info, path = record.split("\t", 1)
-            modes[path] = info.split()[0]
+    for chunk in _chunks(paths):
+        for record in _git(top, "ls-files", "-s", "-z", "--", *chunk).split("\0"):
+            if record:
+                info, path = record.split("\t", 1)
+                modes[path] = info.split()[0]
     lines = []
     for path in paths:
         if (top / path).is_file():
@@ -203,10 +245,12 @@ def check(page_dir: Path, round_: int, repo: Path) -> list[Check]:
         patch = _patch_file(entry, page_dir, iid)
         if not patch.is_file() or file_sha256(patch) != entry.get("patch_hash"):
             result = "patch-changed"
-        elif base_hash(patch_paths(patch, top), top) != entry.get("base_hash"):
-            result = "source-changed"
         else:
-            result = "ok"
+            try:
+                paths = patch_paths(patch, top)
+            except SourceError as e:
+                raise SourceError(f"{iid}：{e}")
+            result = "ok" if base_hash(paths, top) == entry.get("base_hash") else "source-changed"
         out.append(Check(iid, variant, patch, result))
     return out
 
@@ -220,27 +264,105 @@ def _read_files(top: Path, paths: list[str]) -> dict:
     return out
 
 
-def _restore(top: Path, saved: dict) -> list[str]:
+def _git_dir(top: Path) -> Path:
+    return Path(_git(top, "rev-parse", "--absolute-git-dir").rstrip("\r\n"))
+
+
+def _remove_backup(backup: Path) -> None:
+    try:
+        shutil.rmtree(backup)
+    except OSError as e:
+        print(f"警告：備份資料夾刪除失敗，下次 apply 前請自行刪除：{backup}（{e}）", file=sys.stderr)
+
+
+def _write_backup(gitdir: Path, saved: dict) -> Path:
+    """把 _read_files 的結果寫到 git dir 下的新資料夾；manifest.json 記錄路徑與副本的對應。"""
+    backup = None
+    try:
+        backup = Path(tempfile.mkdtemp(prefix=f"{_BACKUP_PREFIX}{time.strftime('%Y%m%d-%H%M%S')}-", dir=gitdir))
+        manifest = {}
+        for n, (rel, old) in enumerate(saved.items()):
+            if old is None:
+                manifest[rel] = None
+                continue
+            (backup / str(n)).write_bytes(old[0])
+            manifest[rel] = {"copy": str(n), "mode": old[1]}
+        text = json.dumps({"files": manifest}, ensure_ascii=False, indent=2)
+        (backup / "manifest.json").write_bytes(text.encode("utf-8", errors="backslashreplace"))
+    except BaseException as e:
+        # 還沒套用任何修改，不完整的備份沒有用處
+        if backup is not None:
+            _remove_backup(backup)
+        if isinstance(e, OSError):
+            raise SourceError(f"無法寫入備份，沒有套用任何修改：{e}")
+        raise
+    return backup
+
+
+def _replace_file(path: Path, content: bytes, mode: int) -> None:
+    """先寫暫存檔再換名；寫入失敗時原檔保持原樣。"""
+    fd, tmp = tempfile.mkstemp(dir=path.parent, prefix=".rp-", suffix=".tmp")
+    try:
+        with os.fdopen(fd, "wb") as f:
+            f.write(content)
+        os.chmod(tmp, mode)
+        os.replace(tmp, path)
+    finally:
+        if os.path.exists(tmp):
+            os.unlink(tmp)
+
+
+def _restore(top: Path, saved: dict, new_dirs: list[str]) -> list[str]:
     """把檔案還原成 _read_files 當時的樣子，回傳還原失敗的路徑。"""
     failed = []
-    for rel, old in saved.items():
+
+    def put_back(rel):
         try:
-            if _read_files(top, [rel])[rel] == old:
-                continue
+            if _read_files(top, [rel])[rel] == saved[rel]:
+                return
             path = top / rel
-            if old is None:
+            if saved[rel] is None:
                 path.unlink()
             else:
                 path.parent.mkdir(parents=True, exist_ok=True)
-                path.write_bytes(old[0])
-                path.chmod(old[1])
+                _replace_file(path, *saved[rel])
         except OSError:
             failed.append(rel)
+
+    # 先移除新增的檔案與資料夾，原本是檔案的路徑才寫得回去
+    for rel, old in saved.items():
+        if old is None:
+            put_back(rel)
+    for rel in sorted(new_dirs, key=len, reverse=True):
+        try:
+            (top / rel).rmdir()
+        except OSError:
+            pass  # 不存在，或裡面還有檔案
+    for rel, old in saved.items():
+        if old is not None:
+            put_back(rel)
     return failed
+
+
+def _roll_back(top: Path, saved: dict, new_dirs: list[str], backup: Path) -> str | None:
+    """還原並刪除備份；有檔案還原不了時保留備份，回傳說明。"""
+    failed = _restore(top, saved, new_dirs)
+    if not failed:
+        _remove_backup(backup)
+        return None
+    return (f"套用失敗，下列檔案無法還原：{', '.join(failed)}\n"
+            f"套用前的內容備份在 {backup}（manifest.json 列出路徑與副本的對應）；還原後請刪除該資料夾")
 
 
 def apply(page_dir: Path, round_: int, repo: Path, only: list[str] = ()) -> list[str]:
     """套用核准的修改檔（全有或全無），回傳已套用的項目 id。"""
+    top = _toplevel(repo)
+    gitdir = _git_dir(top)
+    # 先看殘留備份：上次中斷後工作目錄可能只套了一半
+    leftovers = sorted(str(p) for p in gitdir.glob(f"{_BACKUP_PREFIX}*"))
+    if leftovers:
+        raise SourceError(f"發現之前套用留下的備份：{', '.join(leftovers)}\n"
+                          "工作目錄可能只套用了一部分。請依資料夾內的 manifest.json 確認或還原檔案，刪除該資料夾後再執行")
     checks = check(page_dir, round_, repo)
     if only:
         unknown = [i for i in only if i not in {c.item for c in checks}]
@@ -251,7 +373,6 @@ def apply(page_dir: Path, round_: int, repo: Path, only: list[str] = ()) -> list
     if bad:
         raise SourceError(f"核對沒有通過，沒有套用任何修改：{'、'.join(bad)}")
 
-    top = _toplevel(repo)
     patches = []
     for c in checks:
         if c.patch is not None:
@@ -261,15 +382,24 @@ def apply(page_dir: Path, round_: int, repo: Path, only: list[str] = ()) -> list
         return []
 
     # git apply 寫入中途失敗（例如檔案被其他程式占用）時不會自行復原，所以先留底
-    saved = _read_files(top, [p for c, _ in patches for p in patch_paths(c.patch, top)])
-    r = _run(top, [*_APPLY, "-"], b"".join(content for _, content in patches))
+    saved = _read_files(top, list(dict.fromkeys(p for c, _ in patches for p in patch_paths(c.patch, top))))
+    new_dirs = sorted({d for rel in saved for d in _parents(rel) if not (top / d).is_dir()})
+    backup = _write_backup(gitdir, saved)
+    try:
+        r = _run(top, [*_APPLY, "-"], b"".join(content for _, content in patches))
+    except BaseException:
+        message = _roll_back(top, saved, new_dirs, backup)
+        if message:
+            print(message, file=sys.stderr)
+        raise
     if r.returncode == 0:
+        _remove_backup(backup)
         return [c.item for c, _ in patches]
 
     stderr = _text(r.stderr).strip()
-    failed = _restore(top, saved)
-    if failed:
-        raise SourceError(f"套用失敗，下列檔案無法還原，請用 git 檢查：{', '.join(failed)}\n{stderr}")
+    message = _roll_back(top, saved, new_dirs, backup)
+    if message:
+        raise SourceError(f"{message}\n{stderr}")
     # 逐項累加，找出加入後就套不上的項目
     good, conflicts = b"", []
     for c, content in patches:
@@ -283,8 +413,8 @@ def apply(page_dir: Path, round_: int, repo: Path, only: list[str] = ()) -> list
 
 
 def main(argv=None) -> int:
-    sys.stdout.reconfigure(encoding="utf-8")
-    sys.stderr.reconfigure(encoding="utf-8")
+    sys.stdout.reconfigure(encoding="utf-8", errors="backslashreplace")
+    sys.stderr.reconfigure(encoding="utf-8", errors="backslashreplace")
     ap = argparse.ArgumentParser(description="計算、核對、套用修改檔")
     sub = ap.add_subparsers(dest="command", required=True)
     for name, text in (("stamp", "把 patch_hash、base_hash 寫回 items.json"),

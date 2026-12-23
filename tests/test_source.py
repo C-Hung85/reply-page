@@ -42,9 +42,9 @@ def make_patch(repo, change) -> bytes:
 
 
 def state(repo):
-    """工作目錄每個檔案的位元組，加上 git status。"""
-    files = {p.relative_to(repo).as_posix(): p.read_bytes()
-             for p in repo.rglob("*") if p.is_file() and p.relative_to(repo).parts[0] != ".git"}
+    """工作目錄每個檔案的位元組與每個資料夾（值為 None），加上 git status。"""
+    files = {p.relative_to(repo).as_posix(): p.read_bytes() if p.is_file() else None
+             for p in repo.rglob("*") if p.relative_to(repo).parts[0] != ".git"}
     return files, git(repo, "status", "--porcelain")
 
 
@@ -363,29 +363,246 @@ def test_apply_only_unknown_or_ineligible(repo, page, bad):
     assert state(repo) == before
 
 
-def test_apply_write_failure_restores_files(repo, page, monkeypatch):
-    """git apply 寫到一半失敗時，已寫入的檔案要還原。"""
+def backups(repo):
+    return list((repo / ".git").glob("reply-page-backup-*"))
+
+
+def prepare_dirty(repo, page):
+    """一項修改，涉及有未 commit 內容的檔案、未追蹤的檔案、新資料夾與刪除。"""
+    write(repo, "app.txt", "".join(LINES) + "uncommitted line\n")
+    write(repo, "notes.txt", "untracked\nsecond\n")
+
     def change(r):
         edit(r, "app.txt", "line 3\n", "line 3 changed\n")
+        edit(r, "notes.txt", "untracked", "tracked now")
         edit(r, "other.txt", "other", "OTHER")
-        write(r, "new/added.txt", "new\n")
+        write(r, "new/deep/added.txt", "new\n")
+        (r / "old.txt").unlink()
 
-    prepare(repo, page, {"a-1": {"after": make_patch(repo, change)}}, {"a-1": APPROVED})
-    before = state(repo)
+    # 修改檔以「有未 commit 內容的工作目錄」為原版
+    git(repo, "add", "-A")
+    git(repo, "commit", "-qm", "dirty")
+    change(repo)
+    git(repo, "add", "-A")
+    patch = git(repo, "diff", "--cached", "--binary", "--no-renames")
+    git(repo, "reset", "-q", "--hard")
+    git(repo, "clean", "-qfd")
+    git(repo, "reset", "-q", "HEAD~1")
+    assert b"uncommitted line" in (repo / "app.txt").read_bytes()
+    prepare(repo, page, {"a-1": {"after": patch}}, {"a-1": APPROVED})
+
+
+def half_apply(monkeypatch, repo, outcome):
+    """讓正式的 git apply 只做一半，然後回傳失敗（outcome 為 None）或丟出 outcome。"""
     real = source._run
 
-    def half_written(cwd, args, data=None):
+    def fake(cwd, args, data=None):
         if args[0] == "apply" and "--check" not in args and data is not None:
             (repo / "app.txt").write_bytes(b"half\n")
-            (repo / "other.txt").unlink()
-            write(repo, "new/added.txt", "new\n")
+            (repo / "notes.txt").write_bytes(b"half\n")
+            (repo / "old.txt").unlink()
+            write(repo, "new/deep/added.txt", "new\n")
+            if outcome is not None:
+                raise outcome
             return subprocess.CompletedProcess(args, 128, b"", b"error: unable to write")
         return real(cwd, args, data)
 
-    monkeypatch.setattr(source, "_run", half_written)
+    monkeypatch.setattr(source, "_run", fake)
+
+
+def fail_replace(monkeypatch, target):
+    real = os.replace
+
+    def replace(src, dst):
+        if str(dst) == str(target):
+            raise OSError(28, "No space left on device")
+        real(src, dst)
+
+    monkeypatch.setattr(source.os, "replace", replace)
+
+
+def test_apply_write_failure_restores_dirty_files(repo, page, monkeypatch):
+    prepare_dirty(repo, page)
+    before = state(repo)
+    half_apply(monkeypatch, repo, None)
     with pytest.raises(source.SourceError, match="unable to write"):
         source.apply(page, 1, repo)
     assert state(repo) == before
+    assert backups(repo) == []
+
+
+def test_apply_success_removes_backup(repo, page, monkeypatch):
+    prepare_dirty(repo, page)
+    seen = []
+    real = source._run
+
+    def spy(cwd, args, data=None):
+        if args[0] == "apply" and "--check" not in args and data is not None:
+            seen.extend(backups(repo))
+        return real(cwd, args, data)
+
+    monkeypatch.setattr(source, "_run", spy)
+    assert source.apply(page, 1, repo) == ["a-1"]
+    # 套用當下備份在磁碟上，成功後刪除
+    assert len(seen) == 1
+    assert backups(repo) == []
+
+
+def test_apply_restore_failure_keeps_backup(repo, page, monkeypatch):
+    prepare_dirty(repo, page)
+    original = (repo / "app.txt").read_bytes()
+    half_apply(monkeypatch, repo, None)
+    fail_replace(monkeypatch, repo.resolve() / "app.txt")
+    with pytest.raises(source.SourceError) as e:
+        source.apply(page, 1, repo)
+    [backup] = backups(repo)
+    message = str(e.value)
+    assert str(backup.resolve()) in message and "app.txt" in message
+    assert "notes.txt" not in message.split("\n")[0]
+    # 還原失敗的檔案沒有被清空，也沒有留下暫存檔
+    assert (repo / "app.txt").read_bytes() == b"half\n"
+    assert sorted(p.name for p in repo.iterdir()) == sorted(
+        [".git", "app.txt", "bin.dat", "notes.txt", "old.txt", "other.txt", CJK.split("/")[0]])
+    manifest = json.loads((backup / "manifest.json").read_text(encoding="utf-8"))["files"]
+    assert (backup / manifest["app.txt"]["copy"]).read_bytes() == original
+    assert manifest["new/deep/added.txt"] is None
+
+
+@pytest.mark.parametrize("outcome", [KeyboardInterrupt(), RuntimeError("boom")])
+def test_apply_interrupted_restores(repo, page, monkeypatch, outcome):
+    prepare_dirty(repo, page)
+    before = state(repo)
+    half_apply(monkeypatch, repo, outcome)
+    with pytest.raises(type(outcome)):
+        source.apply(page, 1, repo)
+    assert state(repo) == before
+    assert backups(repo) == []
+
+
+def test_apply_interrupted_and_restore_fails_names_backup(repo, page, monkeypatch, capsys):
+    prepare_dirty(repo, page)
+    half_apply(monkeypatch, repo, KeyboardInterrupt())
+    fail_replace(monkeypatch, repo.resolve() / "app.txt")
+    with pytest.raises(KeyboardInterrupt):
+        source.apply(page, 1, repo)
+    [backup] = backups(repo)
+    err = capsys.readouterr().err
+    assert str(backup.resolve()) in err and "app.txt" in err
+
+
+def test_apply_stops_on_leftover_backup(repo, page):
+    prepare(repo, page, {"a-1": {"after": patch_line(repo, 3)}}, {"a-1": APPROVED})
+    leftover = repo / ".git" / "reply-page-backup-20000101-000000-x"
+    leftover.mkdir()
+    before = state(repo)
+    with pytest.raises(source.SourceError, match=leftover.name):
+        source.apply(page, 1, repo)
+    assert state(repo) == before
+    assert leftover.is_dir()
+
+
+def test_backup_lives_in_worktree_git_dir(repo, page, tmp_path):
+    tree = tmp_path / "tree"
+    git(repo, "worktree", "add", "-q", str(tree), "-b", "side")
+    prepare(tree, page, {"a-1": {"after": patch_line(tree, 3)}}, {"a-1": APPROVED})
+    gitdir = repo / ".git" / "worktrees" / "tree"
+    (gitdir / "reply-page-backup-x").mkdir()
+    with pytest.raises(source.SourceError, match="reply-page-backup-x"):
+        source.apply(page, 1, tree)
+    (gitdir / "reply-page-backup-x").rmdir()
+    assert source.apply(page, 1, tree) == ["a-1"]
+
+
+def test_apply_aborts_when_backup_cannot_be_written(repo, page, monkeypatch):
+    prepare_dirty(repo, page)
+    before = state(repo)
+    real = source.Path.write_bytes
+
+    def write_bytes(self, data):
+        if self.parent.name.startswith("reply-page-backup-"):
+            raise OSError(28, "No space left on device")
+        return real(self, data)
+
+    monkeypatch.setattr(source.Path, "write_bytes", write_bytes)
+    with pytest.raises(source.SourceError, match="備份.*沒有套用"):
+        source.apply(page, 1, repo)
+    monkeypatch.undo()
+    assert state(repo) == before
+    assert backups(repo) == []
+
+
+def symlink_patch(header):
+    return (f"diff --git a/link b/link\n{header}\n--- /dev/null\n+++ b/link\n"
+            "@@ -0,0 +1 @@\n+other.txt\n\\ No newline at end of file\n").encode()
+
+
+@pytest.mark.parametrize("header", [
+    "new file mode 120000\nindex 0000000..1de5659",
+    "deleted file mode 120000\nindex 1de5659..0000000",
+    "old mode 100644\nnew mode 120000",
+    "index 1de5659..2de5659 120000",
+])
+def test_symlink_patch_refused_by_stamp_check_apply(repo, page, header):
+    patch = symlink_patch(header)
+    make_items(page, {"a-1": {"after": patch}})
+    with pytest.raises(source.SourceError, match="a-1.*符號連結"):
+        source.stamp(page, repo)
+
+    data = load_items(page / "items.json")
+    data["items"][0]["source"]["after"].update(patch_hash=hashlib.sha256(patch).hexdigest(), base_hash="0" * 64)
+    write(page, "items.json", json.dumps(data))
+    decide(page, {"a-1": APPROVED})
+    before = state(repo)
+    for run in (source.check, source.apply):
+        with pytest.raises(source.SourceError, match="a-1.*符號連結"):
+            run(page, 1, repo)
+    assert state(repo) == before
+
+
+@pytest.mark.parametrize("linked", [CJK, CJK.split("/")[0]])
+def test_symlink_in_touched_path_refused(repo, page, monkeypatch, linked):
+    patch = make_patch(repo, lambda r: edit(r, CJK, "red", "blue"))
+    prepare(repo, page, {"a-1": {"after": patch}}, {"a-1": APPROVED})
+    target = repo.resolve() / linked
+    real = source.Path.is_symlink
+    monkeypatch.setattr(source.Path, "is_symlink", lambda self: self == target or real(self))
+    before = state(repo)
+    for run in (lambda: source.stamp(page, repo), lambda: source.check(page, 1, repo),
+                lambda: source.apply(page, 1, repo)):
+        with pytest.raises(source.SourceError, match="a-1.*符號連結"):
+            run()
+    assert state(repo) == before
+
+
+def test_many_files_patch(repo, page):
+    """路徑總長超過 Windows 單一命令列上限。"""
+    def change(r):
+        for n in range(600):
+            write(r, f"many/{n:04d}-{'x' * 55}.txt", "x\n")
+
+    prepare(repo, page, {"a-1": {"after": make_patch(repo, change)}}, {"a-1": APPROVED})
+    assert source.apply(page, 1, repo) == ["a-1"]
+    assert len(list((repo / "many").iterdir())) == 600
+
+
+def test_git_cannot_run_is_not_reported_as_missing(repo, page, monkeypatch):
+    make_items(page, {})
+
+    def run(*args, **kwargs):
+        raise FileNotFoundError(206, "filename or extension is too long")
+
+    monkeypatch.setattr(source.subprocess, "run", run)
+    with pytest.raises(source.SourceError, match="無法執行 git.*too long"):
+        source.stamp(page, repo)
+
+
+def test_cli_prints_undecodable_paths(repo, page, monkeypatch, capsys):
+    def stamp(*args):
+        raise source.SourceError("bad-\udcff-name")
+
+    monkeypatch.setattr(source, "stamp", stamp)
+    assert source.main(["stamp", str(page), "--repo", str(repo)]) == 1
+    assert "bad-\\udcff-name" in capsys.readouterr().err
 
 
 @pytest.mark.skipif(os.name != "nt", reason="開啟中的檔案無法刪除是 Windows 的行為")
