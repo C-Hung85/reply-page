@@ -45,6 +45,8 @@ button {
 .rp-others { color: var(--muted); font-size: .9rem; margin: 4px 0; }
 #rp-export-text { width: 100%; min-height: 140px; font-family: ui-monospace, Consolas, monospace; font-size: .85rem; }
 #rp-export-text[hidden] { display: none; }
+/* 320px 寬時檔案欄位預設寬度超出版面 */
+#rp-import { max-width: 100%; }
 #rp-import-report ul { margin: 4px 0; padding-left: 1.4em; }
 #rp-import-report .rp-report-head { font-weight: 600; margin: 6px 0 0; }
 button[aria-pressed="true"] { background: var(--accent); color: var(--accent-fg); border-color: var(--accent); }
@@ -81,6 +83,29 @@ summary { cursor: pointer; min-height: 32px; padding: 4px 0; }
 .toggle { min-height: 32px; padding: 0 10px; font-size: .85rem; }
 .card[data-state="answered"]:not([data-expanded]) .rp-detail { display: none; }
 .card:not([data-state="answered"]) .toggle { display: none; }
+.rp-broken { color: var(--muted); overflow-wrap: anywhere; }
+/* ----- 截圖比較（對應腳本 6b）----- */
+.card.rp-has-shots { overflow-wrap: anywhere; }
+.rp-shot { position: relative; margin: 14px 0; padding-top: 8px; border-top: 1px solid var(--line); }
+.rp-shot-label { font-weight: 700; font-size: 1.05rem; }
+.rp-shot-caption, .rp-ver-effect, .rp-clipped { color: var(--muted); font-size: .9rem; }
+.rp-shot-caption { white-space: pre-wrap; }
+.rp-versions { display: grid; grid-template-columns: minmax(0, 1fr); gap: 12px; align-items: stretch; }
+.rp-shots[data-wide] .rp-shot[data-layout="side"] .rp-versions { grid-template-columns: none; grid-auto-flow: column; grid-auto-columns: minmax(0, 1fr); gap: 10px; }
+.rp-ver { display: flex; flex-direction: column; align-items: stretch; gap: 4px; min-width: 0; }
+.rp-ver-name { font-size: .95rem; }
+.rp-shots[data-wide] .rp-shot[data-layout="side"] .rp-ver-effect { order: 1; }
+.rp-shots[data-wide] .rp-shot[data-layout="side"] .rp-ver button { order: 2; margin-top: auto; }
+.rp-ver button { align-self: flex-start; max-width: 100%; }
+.rp-frame img { display: block; margin: 0 auto; width: auto; height: auto; max-width: 100%; max-height: 420px; border: 1px solid var(--line); border-radius: 6px; }
+.rp-frame img:not([src]) { width: 100%; height: 160px; }
+.rp-ver[data-long] .rp-frame { max-height: 420px; overflow: hidden; border-bottom: 2px dashed var(--line); }
+.rp-ver[data-long] .rp-frame img { max-height: none; }
+.rp-ver[data-long="phone"] .rp-frame { width: 100%; max-width: 360px; align-self: center; }
+.rp-switch { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 6px; margin: 4px 0 8px; }
+.rp-shots[data-wide] .rp-switch { display: none; }
+.rp-shots:not([data-wide]) .rp-ver:not([data-current]) { display: none; }
+.rp-sr { position: absolute; width: 1px; height: 1px; overflow: hidden; clip: rect(0 0 0 0); white-space: nowrap; }
 </style>
 </head>
 <body>
@@ -186,6 +211,13 @@ summary { cursor: pointer; min-height: 32px; padding: 4px 0; }
     expand: "展開", collapse: "收合",
     note: "備註或建議",
     required: "必填",
+    verBefore: "原版", verAfter: "新版",
+    shotAlt: function (view, name) { return view + "：" + name; },
+    shotFail: function (view, name) { return view + "：" + name + " 的圖片無法顯示"; },
+    imageFail: "圖片無法顯示",
+    clipped: "放大可看全圖",
+    zoom: "放大比較",
+    pick: function (s) { return "選「" + s + "」"; },
     choices: {
       approve: "核准", keep: "維持原文", none: "都不要", skip: "不需要",
       verify: "查證後再說", unclear: "看不懂", discuss: "討論"
@@ -365,6 +397,11 @@ summary { cursor: pointer; min-height: 32px; padding: 4px 0; }
     if (/^data:image\//i.test(src) || isHttps(src)) {
       var im = el("img", { alt: img.caption || "", loading: "lazy" });
       if (isHttps(src)) im.setAttribute("referrerpolicy", "no-referrer");
+      im.addEventListener("error", function () {
+        var broken = el("div", { class: "rp-broken" }, [STR.imageFail]);
+        if (isHttps(src)) { broken.appendChild(document.createTextNode(" ")); broken.appendChild(link(src)); }
+        fig.replaceChild(broken, im);
+      });
       im.src = src;
       fig.appendChild(im);
     } else {
@@ -374,8 +411,138 @@ summary { cursor: pointer; min-height: 32px; padding: 4px 0; }
     return fig;
   }
 
+  // 選項按鈕（底部與截圖列內共用）；同一個 data-choice 的按鈕由 updateCard 同步
+  function choiceButton(it, val, text) {
+    var b = el("button", { type: "button", "data-choice": val, "aria-pressed": "false", text: text });
+    b.addEventListener("click", function () {
+      var r = replyOf(it.id);
+      var cur = r && !isStale(it.id) ? r.choice : "";
+      // 有截圖的卡片選了之後不收合，其他版本還要看得到
+      if (hasShots(it)) cards[it.id].setAttribute("data-expanded", "1");
+      RP.setReply(it.id, { choice: cur === val ? "" : val });
+    });
+    return b;
+  }
+  // 收合按鈕的文字與 aria-expanded 依卡片實際顯示狀態；未回覆的卡片不會收合
+  function syncToggle(card) {
+    var tg = card.querySelector(".toggle");
+    var expanded = card.hasAttribute("data-expanded");
+    tg.textContent = expanded ? STR.collapse : STR.expand;
+    tg.setAttribute("aria-expanded", expanded || card.getAttribute("data-state") !== "answered" ? "true" : "false");
+  }
+
+  // ===== 6b. 截圖比較 =====
+  var LONG_RATIO = 2.5;   // 高寬比超過此值視為整頁長圖：不縮小，只顯示上半部
+  var SHOT_HEIGHT = 420;  // 卡片內圖片高度上限（px），與樣式一致
+  var wideQuery = window.matchMedia("(min-width: 700px)");
+  var shotRoots = [];
+  function setWide(root) {
+    if (wideQuery.matches) root.setAttribute("data-wide", "");
+    else root.removeAttribute("data-wide");
+  }
+  function onWidthChange() { shotRoots.forEach(setWide); }
+  // Safari 13 以前的 MediaQueryList 只有 addListener
+  if (wideQuery.addEventListener) wideQuery.addEventListener("change", onWidthChange);
+  else wideQuery.addListener(onWidthChange);
+
+  // 圖片等截圖區接近畫面時才填入 src；不支援 IntersectionObserver 時直接載入
+  var shotObserver = window.IntersectionObserver ? new IntersectionObserver(function (entries) {
+    entries.forEach(function (en) {
+      if (!en.isIntersecting) return;
+      shotObserver.unobserve(en.target);
+      en.target.rpLoad();
+    });
+  }, { rootMargin: "800px" }) : null;
+
+  function hasShots(it) { return !!(it.shots && it.shots.length); }
+  // 一組截圖的版本：原版、新版或各選項；choice 為對應的選項值，沒有對應時為 ""
+  function versionsOf(it, shot) {
+    var out = [];
+    if (shot.before) out.push({ key: "before", name: STR.verBefore, src: shot.before, choice: "" });
+    if (it.type === "choose") {
+      (it.options || []).forEach(function (o) {
+        out.push({ key: "opt:" + o.id, name: o.label, src: shot.options[o.id], choice: "opt:" + o.id });
+      });
+    } else out.push({ key: "after", name: STR.verAfter, src: shot.after, choice: "" });
+    return out;
+  }
+  function showVersion(node, key) {
+    Array.prototype.forEach.call(node.querySelectorAll(".rp-ver"), function (v) {
+      if (v.getAttribute("data-ver") === key) v.setAttribute("data-current", "");
+      else v.removeAttribute("data-current");
+    });
+    Array.prototype.forEach.call(node.querySelectorAll("button[data-show]"), function (b) {
+      b.setAttribute("aria-pressed", b.getAttribute("data-show") === key ? "true" : "false");
+    });
+  }
+  function buildVersion(it, shot, v, loads) {
+    var box = el("div", { class: "rp-ver", "data-ver": v.key });
+    box.appendChild(el("strong", { class: "rp-ver-name", text: v.name }));
+    var opt = (it.options || []).filter(function (o) { return "opt:" + o.id === v.choice; })[0];
+    if (opt && opt.effect) box.appendChild(el("div", { class: "rp-ver-effect", text: opt.effect }));
+    var frame = el("div", { class: "rp-frame" });
+    var im = el("img", { alt: STR.shotAlt(shot.label, v.name) });
+    var hint = el("div", { class: "rp-clipped", text: STR.clipped, hidden: "" });
+    im.addEventListener("load", function () {
+      var w = im.naturalWidth, h = im.naturalHeight;
+      if (h <= SHOT_HEIGHT || h <= w * LONG_RATIO) return;
+      // 原始寬度小於 900px 的長圖是手機畫面，不拉滿卡片寬度
+      box.setAttribute("data-long", w < 900 ? "phone" : "page");
+      hint.hidden = false;
+    });
+    im.addEventListener("error", function () {
+      frame.replaceChild(el("div", { class: "rp-broken", text: STR.shotFail(shot.label, v.name) }), im);
+    });
+    loads.push(function () { im.src = v.src; });
+    frame.appendChild(im);
+    box.appendChild(frame);
+    box.appendChild(hint);
+    if (v.choice) box.appendChild(choiceButton(it, v.choice, STR.pick(v.name)));
+    return box;
+  }
+  function buildShot(it, shot, index, loads) {
+    var vers = versionsOf(it, shot);
+    var node = el("div", {
+      class: "rp-shot", "data-shot": String(index),
+      "data-layout": shot.layout || (vers.length > 2 ? "stack" : "side")
+    });
+    node.appendChild(el("div", { class: "rp-shot-label", text: shot.label }));
+    if (shot.caption) node.appendChild(el("div", { class: "rp-shot-caption", text: shot.caption }));
+    var sw = el("div", { class: "rp-switch", role: "group", "aria-label": shot.label });
+    var live = el("div", { class: "rp-sr", "aria-live": "polite" });
+    var list = el("div", { class: "rp-versions" });
+    vers.forEach(function (v) {
+      var b = el("button", { type: "button", "data-show": v.key, text: v.name });
+      b.addEventListener("click", function () {
+        showVersion(node, v.key);
+        live.textContent = v.name;
+      });
+      sw.appendChild(b);
+      list.appendChild(buildVersion(it, shot, v, loads));
+    });
+    node.appendChild(sw);
+    node.appendChild(live);
+    node.appendChild(list);
+    // 放大層尚未實作，按鈕先不顯示
+    node.appendChild(el("button", { type: "button", "data-action": "zoom", text: STR.zoom, hidden: "" }));
+    // 窄版預設顯示新版；choose 顯示第一個選項
+    var first = vers.filter(function (v) { return v.key !== "before"; })[0];
+    showVersion(node, first.key);
+    return node;
+  }
+  function buildShots(it) {
+    var root = el("div", { class: "rp-shots" }), loads = [];
+    it.shots.forEach(function (shot, i) { root.appendChild(buildShot(it, shot, i, loads)); });
+    setWide(root);
+    shotRoots.push(root);
+    root.rpLoad = function () { loads.forEach(function (f) { f(); }); };
+    if (shotObserver) shotObserver.observe(root);
+    else root.rpLoad();
+    return root;
+  }
+
   function buildCard(it) {
-    var card = el("article", { class: "card", "data-id": it.id, "data-state": "open" });
+    var card = el("article", { class: hasShots(it) ? "card rp-has-shots" : "card", "data-id": it.id, "data-state": "open" });
     var kindText = STR.kind[it.type] + " · " + it.where;
     card.appendChild(el("div", { class: "card-head" }, [
       el("span", { text: kindText }),
@@ -392,7 +559,8 @@ summary { cursor: pointer; min-height: 32px; padding: 4px 0; }
         el("strong", { text: STR.handled + "：" }), it.handled
       ]));
     }
-    if (it.type === "approve") {
+    // 有截圖的 approve 項可以沒有前後文字
+    if (it.type === "approve" && typeof it.before === "string" && typeof it.after === "string") {
       var ops = diffChars(it.before, it.after);
       detail.appendChild(diffBlock(STR.before, "rp-before", it.before, ops, "del"));
       detail.appendChild(diffBlock(STR.after, "rp-after", it.after, ops, "ins"));
@@ -402,6 +570,7 @@ summary { cursor: pointer; min-height: 32px; padding: 4px 0; }
         (it.recommend.why ? "（" + it.recommend.why + "）" : "");
       detail.appendChild(el("div", { class: "rec", text: rt }));
     }
+    if (hasShots(it)) detail.appendChild(buildShots(it));
     if (it.images && it.images.length) {
       var imgs = el("div", { class: "rp-images" });
       it.images.forEach(function (im) { imgs.appendChild(imageNode(im)); });
@@ -428,13 +597,7 @@ summary { cursor: pointer; min-height: 32px; padding: 4px 0; }
 
     var row = el("div", { class: "choices" });
     choiceList(it).forEach(function (val) {
-      var b = el("button", { type: "button", "data-choice": val, "aria-pressed": "false", text: choiceLabel(it, val) });
-      b.addEventListener("click", function () {
-        var r = replyOf(it.id);
-        var cur = r && !isStale(it.id) ? r.choice : "";
-        RP.setReply(it.id, { choice: cur === val ? "" : val });
-      });
-      row.appendChild(b);
+      row.appendChild(choiceButton(it, val, choiceLabel(it, val)));
     });
     card.appendChild(row);
 
@@ -476,9 +639,10 @@ summary { cursor: pointer; min-height: 32px; padding: 4px 0; }
     tg.addEventListener("click", function () {
       if (card.hasAttribute("data-expanded")) card.removeAttribute("data-expanded");
       else card.setAttribute("data-expanded", "1");
-      tg.textContent = card.hasAttribute("data-expanded") ? STR.collapse : STR.expand;
+      syncToggle(card);
     });
     card.insertBefore(tg, card.children[1]);
+    syncToggle(card);
     return card;
   }
 
@@ -519,8 +683,7 @@ summary { cursor: pointer; min-height: 32px; padding: 4px 0; }
     var oc = othersCount[id] || 0, ob = card.querySelector(".rp-others");
     ob.hidden = !oc;
     ob.textContent = oc ? STR.othersReplied(oc) : "";
-    var tg = card.querySelector(".toggle");
-    tg.textContent = card.hasAttribute("data-expanded") ? STR.collapse : STR.expand;
+    syncToggle(card);
     var note = card.querySelector('[data-field="note"]');
     if (r && document.activeElement !== note) note.value = r.note || "";
     Array.prototype.forEach.call(card.querySelectorAll("[data-ask]"), function (ta) {
@@ -541,11 +704,11 @@ summary { cursor: pointer; min-height: 32px; padding: 4px 0; }
 
   // ===== 7. 頁首、分組、進度、篩選 =====
   var groupCounters = {};
-  // 批次核准：只收 approve 類、未標 no_bulk、尚未回覆（只留言的也算已回覆，排除）、不是過期，且目前畫面上看得到（沒被篩選藏起來）的項目
+  // 批次核准：只收 approve 類、未標 no_bulk、沒有截圖、尚未回覆（只留言的也算已回覆，排除）、不是過期，且目前畫面上看得到（沒被篩選藏起來）的項目
   function bulkIds(c) {
     return c.ids.filter(function (id) {
       var it = itemById[id];
-      return it.type === "approve" && !it.no_bulk && stateOf(id) === "open" && !hasContent(replyOf(id)) && !(cards[id] && cards[id].hidden);
+      return it.type === "approve" && !it.no_bulk && !hasShots(it) && stateOf(id) === "open" && !hasContent(replyOf(id)) && !(cards[id] && cards[id].hidden);
     });
   }
   function closeBulk(c) {

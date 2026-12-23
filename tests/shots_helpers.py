@@ -6,14 +6,14 @@ import zlib
 from pathlib import Path
 
 
-def _png(seed: str) -> bytes:
-    """4x4 的單色 PNG；顏色由 seed 決定，不同 seed 的內容不同。"""
+def png(seed: str, width: int = 4, height: int = 4) -> bytes:
+    """單色 PNG；顏色由 seed 決定，不同 seed 的內容不同。"""
     def chunk(kind: bytes, body: bytes) -> bytes:
         return struct.pack(">I", len(body)) + kind + body + struct.pack(">I", zlib.crc32(kind + body))
 
     pixel = hashlib.sha256(seed.encode("utf-8")).digest()[:3]
-    rows = (b"\x00" + pixel * 4) * 4
-    return (b"\x89PNG\r\n\x1a\n" + chunk(b"IHDR", struct.pack(">IIBBBBB", 4, 4, 8, 2, 0, 0, 0))
+    rows = (b"\x00" + pixel * width) * height
+    return (b"\x89PNG\r\n\x1a\n" + chunk(b"IHDR", struct.pack(">IIBBBBB", width, height, 8, 2, 0, 0, 0))
             + chunk(b"IDAT", zlib.compress(rows)) + chunk(b"IEND", b""))
 
 
@@ -24,7 +24,7 @@ def _write(page_dir: Path, rel: str, content: bytes) -> str:
     return rel
 
 
-def add_shots(page_dir, item_id, labels=("手機",), before=True):
+def add_shots(page_dir, item_id, labels=("手機",), before=True, size=(4, 4)):
     """替 items.json 裡的 approve 或 choose 項目加上 shots 與 source，並把 format 改為 reply-page/2。"""
     page_dir = Path(page_dir)
     items_path = page_dir / "items.json"
@@ -34,7 +34,7 @@ def add_shots(page_dir, item_id, labels=("手機",), before=True):
 
     def image(n: int, side: str) -> str:
         rel = f"shots/r1/{item_id}/{n}.{side}.png"
-        return _write(page_dir, rel, _png(rel))
+        return _write(page_dir, rel, png(rel, *size))
 
     def source(name: str) -> dict:
         content = f"fake patch: {name}\n".encode("utf-8")
