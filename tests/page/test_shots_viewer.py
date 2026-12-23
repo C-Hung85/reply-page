@@ -501,3 +501,151 @@ def test_single_version_shot_keeps_chosen_view(browser_page, make):
     assert panes(p) == ["opt:a"]
     click(p, 'button[data-nav="next"]')
     assert panes(p) == ["before", "opt:a"] and errors == []
+
+
+def uneven(make, p, width=WIDE, height=800):
+    """新版高 3000、原版高 1500，放大層開在原始大小。"""
+    make([approve()], {"p-1": {"size": (1280, 3000)}}, width=width,
+         files={"shots/r1/p-1/0.before.png": png("short", 1280, 1500)}, open_page=True)
+    p.set_viewport_size({"width": width, "height": height})
+    zoom(p, "p-1")
+    click(p, 'button[data-fit="actual"]')
+    loaded(p)
+
+
+def bottom(p, n=0):
+    return viewer(p).locator(".rv-scroll").nth(n).evaluate("e => e.scrollHeight - e.clientHeight")
+
+
+def wheel(p, n, dy):
+    """對第 n 欄送出真的滾輪事件。"""
+    r = rects(p, ".rv-scroll")[n]
+    p.mouse.move(r["x"] + r["w"] / 2, r["y"] + r["h"] / 2)
+    p.mouse.wheel(0, dy)
+
+
+def show(p, key):
+    click(p, f'button[data-show="{key}"]')
+    loaded(p)
+
+
+def resize(p, width, height):
+    p.set_viewport_size({"width": width, "height": height})
+    p.wait_for_function("h => innerHeight === h", arg=height)
+    frames(p)
+
+
+def test_single_to_pair_while_smaller_shows_keeps_position(browser_page, make):
+    p = browser_page
+    # 四個版本：窄版的版本按鈕換成兩列，切到並排時欄位會變高
+    make([choose(options=LONG)], {"c-1": {"size": (1280, 3000)}}, width=NARROW,
+         files={"shots/r1/c-1/0.before.png": png("short", 1280, 1500)})
+    p.set_viewport_size({"width": NARROW, "height": 812})
+    zoom(p, "c-1")
+    click(p, 'button[data-fit="actual"]')
+    loaded(p)
+    scroll(p, 0, 0, 2000)
+    wait_pos(p, 0, 0, 2000)
+    frames(p)
+    show(p, "before")
+    wait_pos(p, 0, 0, bottom(p))
+    assert rects(p, ".rv-switch")[0]["h"] > 90  # 版本按鈕確實換成兩列
+    click(p, 'button[data-view="pair"]')
+    loaded(p)
+    wait_pos(p, 1, 0, 2000)
+    click(p, 'button[data-view="single"]')
+    loaded(p)
+    show(p, "opt:a")
+    wait_pos(p, 0, 0, 2000)
+
+
+def test_resize_in_pair_keeps_position(browser_page, make):
+    p = browser_page
+    uneven(make, p)
+    wheel(p, 1, 2000)
+    wait_pos(p, 1, 0, 2000)
+    wait_pos(p, 0, 0, bottom(p, 0))
+    frames(p)
+    low = bottom(p, 0)
+    resize(p, WIDE, 900)
+    assert bottom(p, 0) < low
+    assert pos(p, 0) == [0, bottom(p, 0)] and pos(p, 1) == [0, 2000]
+    resize(p, WIDE, 800)
+    assert pos(p, 0) == [0, low] and pos(p, 1) == [0, 2000]
+
+
+@pytest.mark.parametrize("height", [900, 1600], ids=["900", "1600-clamps-both"])
+def test_resize_in_single_keeps_position(browser_page, make, height):
+    p = browser_page
+    uneven(make, p)
+    click(p, 'button[data-view="single"]')
+    loaded(p)
+    wheel(p, 0, 2000)
+    wait_pos(p, 0, 0, 2000)
+    frames(p)
+    show(p, "before")
+    low = bottom(p)
+    wait_pos(p, 0, 0, low)
+    resize(p, WIDE, height)
+    resize(p, WIDE, 800)
+    assert pos(p) == [0, low]
+    show(p, "after")
+    wait_pos(p, 0, 0, 2000)
+    resize(p, WIDE, height)
+    resize(p, WIDE, 800)
+    assert pos(p) == [0, 2000]
+
+
+def test_reader_scrolling_to_the_bottom_is_remembered(browser_page, make):
+    p = browser_page
+    uneven(make, p)
+    click(p, 'button[data-view="single"]')
+    loaded(p)
+    scroll(p, 0, 0, 2000)
+    frames(p)
+    show(p, "before")
+    low = bottom(p)
+    scroll(p, 0, 0, 300)
+    wait_pos(p, 0, 0, 300)
+    frames(p)
+    wheel(p, 0, 5000)  # 從上面捲到最底
+    wait_pos(p, 0, 0, low)
+    frames(p)
+    show(p, "after")
+    wait_pos(p, 0, 0, low)
+
+
+def test_direction_and_fit_changes_keep_position(browser_page, make):
+    p = browser_page
+    uneven(make, p)
+    scroll(p, 1, 0, 2000)
+    wait_pos(p, 0, 0, bottom(p, 0))
+    frames(p)
+    for css in ('button[data-dir="stack"]', 'button[data-dir="side"]'):
+        click(p, css)
+        loaded(p)
+        wait_pos(p, 1, 0, 2000)
+    click(p, 'button[data-fit="fit"]')
+    loaded(p)
+    click(p, 'button[data-fit="actual"]')
+    loaded(p)
+    wait_pos(p, 1, 0, 2000)
+    frames(p)
+    assert pos(p, 0) == [0, bottom(p, 0)]
+
+
+def test_clamp_without_window_resize_is_not_a_reader_move(browser_page, make):
+    p = browser_page
+    uneven(make, p)
+    click(p, 'button[data-view="single"]')
+    loaded(p)
+    scroll(p, 0, 0, 2000)
+    frames(p)
+    show(p, "before")
+    low = bottom(p)
+    # 欄位變高但視窗大小不變：只有瀏覽器收斂位置後的 scroll 事件
+    p.evaluate("document.querySelector('#rp-viewer .rv-tools').style.display = 'none'")
+    frames(p)
+    assert bottom(p) < low and pos(p) == [0, bottom(p)]
+    show(p, "after")
+    wait_pos(p, 0, 0, 2000)

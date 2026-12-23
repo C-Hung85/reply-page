@@ -679,6 +679,7 @@ summary { cursor: pointer; min-height: 32px; padding: 4px 0; }
     // Esc 與關閉按鈕都走原生的 close 事件，收尾只在這裡
     v.node.addEventListener("close", closedViewer);
     document.addEventListener("keydown", viewerKey);
+    window.addEventListener("resize", replaceScroll);
     document.body.appendChild(v.node);
   }
 
@@ -773,11 +774,24 @@ summary { cursor: pointer; min-height: 32px; padding: 4px 0; }
   // 只採用讀者在這一欄實際移動的軸；回傳是否有移動
   function takeScroll(box) {
     if (!box.rpActual || box.rpLoading) return false;
-    var now = posOf(box), x = now.x !== box.rpAt.x, y = now.y !== box.rpAt.y;
+    var now = posOf(box);
+    // 版面改變使可捲範圍變小時，瀏覽器把位置收到新的最大值：值變小且停在最底不算讀者的移動
+    function moved(axis, max) {
+      return now[axis] !== box.rpAt[axis] && !(now[axis] < box.rpAt[axis] && Math.abs(now[axis] - max) < 1);
+    }
+    var x = moved("x", box.scrollWidth - box.clientWidth), y = moved("y", box.scrollHeight - box.clientHeight);
     if (x) view.pos.x = now.x;
     if (y) view.pos.y = now.y;
     box.rpAt = now;
     return x || y;
+  }
+  // 視窗大小改變後各欄的可捲範圍不同：依讀者要看的位置重新放置。
+  // 這裡不讀欄位現值：範圍變動時瀏覽器會自行移動捲動位置
+  function replaceScroll() {
+    if (!view) return;
+    Array.prototype.forEach.call(viewer.panes.querySelectorAll(".rv-scroll"), function (box) {
+      if (box.rpActual && !box.rpLoading) placeScroll(box);
+    });
   }
   function followScroll(box) {
     if (!takeScroll(box)) return;
@@ -812,6 +826,9 @@ summary { cursor: pointer; min-height: 32px; padding: 4px 0; }
   }
   function renderViewer() {
     var shot = view.it.shots[view.index], single = isSingle();
+    // 改動控制項之前先收下還沒送到 scroll 事件的移動：控制項顯示或隱藏會改變欄位大小
+    var old = viewer.panes.querySelectorAll(".rv-scroll");
+    Array.prototype.forEach.call(old, takeScroll);
     function press(parent, attr, value) {
       Array.prototype.forEach.call(parent.querySelectorAll("button"), function (b) {
         b.setAttribute("aria-pressed", b.getAttribute(attr) === value ? "true" : "false");
@@ -825,9 +842,6 @@ summary { cursor: pointer; min-height: 32px; padding: 4px 0; }
     viewer.dirs.hidden = viewer.pickRow.hidden = single;
     viewer.switches.hidden = !single;
     if (!single) viewer.picks.forEach(function (sel, i) { sel.value = view.pair[i]; });
-    // 重建前收下還沒送到 scroll 事件的移動
-    var old = viewer.panes.querySelectorAll(".rv-scroll");
-    Array.prototype.forEach.call(old, takeScroll);
     var focused = Array.prototype.indexOf.call(old, document.activeElement);
     viewer.panes.textContent = "";
     viewer.panes.setAttribute("data-dir", view.dir);
