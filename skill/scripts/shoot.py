@@ -81,17 +81,21 @@ class ShootResult:
     embedded_bytes: int
 
 
+def _has_control(text: str) -> bool:
+    return any(ord(c) < 32 or ord(c) == 127 for c in text)
+
+
 def _url_allowed(url: str) -> bool:
     """只接受本機的 http(s) 與 file://，不接受帳號密碼。"""
-    # 瀏覽器把 \ 當成 /，與 urlsplit 的切法不同
-    if "\\" in url or any(ord(c) < 32 for c in url):
+    # 瀏覽器會拿掉控制字元與頭尾空白，並把 \ 當成 /
+    if _has_control(url) or url != url.strip() or "\\" in url:
         return False
     try:
         parts = urlsplit(url)
         if parts.scheme == "file":
-            # netloc 或開頭的 //（含百分比編碼與 \）會變成網路芳鄰路徑
+            # 主機名稱或路徑裡的 // 會變成網路芳鄰路徑；瀏覽器消去 . 與 .. 後 // 可能移到開頭，所以整條路徑都不准
             path = unquote(parts.path)
-            return parts.netloc in ("", "localhost") and "\\" not in path and not path.startswith("//")
+            return not parts.netloc and "//" not in path and "\\" not in path and not _has_control(path)
         parts.port  # 連接埠不是數字時丟 ValueError
         return (parts.scheme in ("http", "https") and "@" not in parts.netloc
                 and parts.hostname in LOCAL_HOSTS)
@@ -101,7 +105,8 @@ def _url_allowed(url: str) -> bool:
 
 def _check_url(url: str, where: str, errors: list[str]) -> None:
     if not _url_allowed(url):
-        errors.append(f"{where}：只接受本機網址（localhost、127.0.0.1、[::1]、file://）：{url}")
+        errors.append(f"{where}：只接受本機網址（localhost、127.0.0.1、[::1]、file://；"
+                      f"file:// 不可帶主機名稱，路徑不可含 //）：{url}")
 
 
 def _is_int(value, minimum: int) -> bool:

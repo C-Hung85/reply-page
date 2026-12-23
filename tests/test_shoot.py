@@ -214,6 +214,14 @@ def test_out_outside_folder(tmp_path, out):
     "file:\\\\server\\share\\a.html", "file:///\\\\server\\share\\a.html", "file:///%5C%5Cserver/share",
     "file:////server/share", "file:///%2F%2Fserver/share", "file://localhost/%5C%5Cserver/share",
     "http://localhost/a\\b",
+    # 瀏覽器會先消去 . 與 .. 才讀路徑
+    "file:///.//127.0.0.1/C$/x.html", "file:///%2e//127.0.0.1/C$/x.html", "file:///x/..//127.0.0.1/C$/x.html",
+    "file:/.//127.0.0.1/C$/x.html", "file:///./%2e././/127.0.0.1/C$/x.html", "file:///.//localhost/C$/x.html",
+    "file://localhost/C:/x.html", "file:///C:/site//index.html",
+    # 瀏覽器會拿掉控制字元與頭尾空白
+    "file:///\t/server/share", "file:///\r/server/share", "file:///\n/server/share", "fi\tle:///C:/x.html",
+    "file:///%09/server/share", "file:///C:/a%00b", "file:///C:/a%7Fb", " file:///C:/x.html", "file:///C:/x.html ",
+    "http://localhost/a\tb", "http://localhost/a\x7fb", " http://localhost", "http://localhost ",
 ])
 def test_non_local_url_rejected(tmp_path, url):
     assert "只接受本機網址" in errors_of(tmp_path, [shot()], sides={"after": url})
@@ -224,6 +232,24 @@ def test_non_local_url_rejected(tmp_path, url):
 def test_path_cannot_make_file_url_remote(tmp_path):
     for path in ("\\\\server\\share", "%5C%5Cserver/share"):
         assert "只接受本機網址" in errors_of(tmp_path, [shot(path=path)], sides={"after": "file:///"})
+
+
+@pytest.mark.parametrize("side,path", [
+    ("file:///", ".//127.0.0.1/C$/x.html"), ("file:///", "%2e//127.0.0.1/C$/x.html"),
+    ("file:///x", "/..//127.0.0.1/C$/x.html"), ("file:/", ".//127.0.0.1/C$/x.html"),
+    ("file:///./%2e./", "/127.0.0.1/C$/x.html"), ("file://", "localhost/C:/x.html"),
+    ("file:///", "\t/server/share"), ("file:///", "%0A/server/share"), ("file:///C:/site", "/x.html "),
+    ("http://localhost", "/a\nb"), ("http://localhost", "/a "),
+])
+def test_joined_url_rejected(tmp_path, side, path):
+    assert "只接受本機網址" in errors_of(tmp_path, [shot(path=path)], sides={"after": side})
+    assert "只接受本機網址" in errors_of(
+        tmp_path, [shot(path=path)], sides={"after": "http://localhost"}, load_kwargs={"sides": {"after": side}})
+
+
+def test_trailing_slash_joined_with_leading_slash(tmp_path):
+    message = errors_of(tmp_path, [shot(path="/index.html")], sides={"after": "file:///C:/site/"})
+    assert "a（after）" in message and "路徑不可含 //" in message
 
 
 def test_path_cannot_change_host(tmp_path):
