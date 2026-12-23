@@ -12,7 +12,7 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).parent))
 
-from rp_items import FORMAT, normalize_name, snapshot_hashes  # noqa: E402
+from rp_items import FORMAT, normalize_name, shot_images, snapshot_hashes  # noqa: E402
 from rp_replies import ReplyError, is_tombstone, load_snapshot, parse_reply_file, validate_reply  # noqa: E402
 
 STATUS_LABEL = {
@@ -237,6 +237,17 @@ def _md_text(s: str) -> str:
     return " ".join(str(s).split())
 
 
+def _shots_line(item: dict) -> str:
+    """各視角的名稱與圖檔路徑；版本名稱與頁面上相同。"""
+    labels = {"before": "原版", "after": "新版",
+              **{f"opt:{o['id']}": o["label"] for o in item.get("options", [])}}
+    views = []
+    for shot in item["shots"]:
+        images = "、".join(f"{_md_text(labels[key])} {_md_text(src)}" for key, src in shot_images(shot))
+        views.append(f"{_md_text(shot['label'])}（{images}）")
+    return "- 截圖：" + "；".join(views)
+
+
 def render_markdown(decisions: dict, snapshot: dict) -> str:
     page = snapshot.get("page", {})
     items = [i for i in snapshot.get("items", []) if isinstance(i, dict) and i.get("id") in decisions["items"]]
@@ -263,6 +274,8 @@ def render_markdown(decisions: dict, snapshot: dict) -> str:
             st = d["status"]
             lines.append(f"### {_md_text(i['id'])}　{_md_text(i.get('where', ''))}　→ {STATUS_LABEL.get(st, st)}（{st}）")
             lines.append(f"問題：{_md_text(i.get('question', ''))}")
+            if "shots" in i:
+                lines.append(_shots_line(i))
             for r in d["replies"]:
                 bulk = "　[批次]" if r["bulk"] else ""
                 note = f"　備註：{_md_text(r['note'])}" if r["note"].strip() else ""

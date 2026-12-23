@@ -1,4 +1,5 @@
 """SKILL.md 是 agent 照著做的規則：檢查最終審查要求寫進去的幾條沒有遺失。"""
+import re
 from pathlib import Path
 
 SKILL = Path(__file__).resolve().parent.parent / "skill" / "SKILL.md"
@@ -15,3 +16,24 @@ def test_skill_md_db_export_needs_round():
     text = SKILL.read_text(encoding="utf-8")
     assert "**必須**加 `--round n`" in text
     assert "預設最新一輪）" not in text
+
+
+ROOT = SKILL.parent.parent
+
+
+def test_skill_md_covers_shots():
+    text = SKILL.read_text(encoding="utf-8")
+    for phrase in ("source.py stamp", "source.py check", "source.py apply", "shoot.py",
+                   "git diff --binary --no-renames --output=", "只能用本機檔案", "-applied/",
+                   "reply-page/2", "proposals/", "*.patch -text", "manifest.json"):
+        assert phrase in text, phrase
+
+
+def test_no_private_paths_in_shipped_files():
+    """出貨的文字檔不含特定機器上的使用者路徑。"""
+    private = re.compile(r"[A-Za-z]:[\\/]+Users|/home/[A-Za-z0-9._-]+|/Users/[A-Za-z0-9._-]+")
+    files = [ROOT / "README.md", *(p for p in (ROOT / "skill").rglob("*")
+             if p.is_file() and p.suffix in (".md", ".py", ".json", ".html", ".patch"))]
+    hits = [f"{p.relative_to(ROOT)}: {m.group(0)}"
+            for p in files for m in private.finditer(p.read_text(encoding="utf-8"))]
+    assert hits == []

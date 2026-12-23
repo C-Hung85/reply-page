@@ -8,6 +8,7 @@ import merge
 from build import build_page
 from rp_items import item_hash
 from rp_replies import load_snapshot, write_reply
+from shots_helpers import add_shots
 
 GOOD_AT = "2026-12-21T09:00:00Z"
 
@@ -415,3 +416,27 @@ def test_same_respondent_id_only_in_tombstone_is_not_flagged(page):
     _put(page, "甲", {"a-1": _entry(page, "a-1", "approve", at=T1)}, rid="rid-0001")
     _put(page, "乙", {"a-2": _entry(page, "a-2", "", at=T2)}, rid="rid-0001")
     assert merge.merge_round(page)["ambiguous_people"] == []
+
+
+def test_markdown_lists_shots(tmp_page):
+    data = json.loads((tmp_page / "items.json").read_text(encoding="utf-8"))
+    for item in data["items"]:
+        if item["id"] == "a-1":
+            del item["before"], item["after"]
+    (tmp_page / "items.json").write_text(json.dumps(data, ensure_ascii=False), encoding="utf-8")
+    add_shots(tmp_page, "a-1", labels=("手機", "桌面"))
+    add_shots(tmp_page, "c-1")
+    build_page(tmp_page)
+    _put(tmp_page, "甲", {"a-1": _entry(tmp_page, "a-1", "approve")})
+
+    decisions = merge.merge_round(tmp_page)
+    md = merge.render_markdown(decisions, load_snapshot(tmp_page, 1))
+
+    assert decisions["format"] == "reply-page/1"
+    lines = md.split("\n")
+    assert [l for l in lines if l.startswith("- 截圖：")] == [
+        "- 截圖：手機（原版 shots/r1/a-1/0.before.png、新版 shots/r1/a-1/0.after.png）；"
+        "桌面（原版 shots/r1/a-1/1.before.png、新版 shots/r1/a-1/1.after.png）",
+        "- 截圖：手機（原版 shots/r1/c-1/0.before.png、併入前一頁 shots/r1/c-1/0.merge.png、"
+        "拆成兩頁 shots/r1/c-1/0.split.png）",
+    ]

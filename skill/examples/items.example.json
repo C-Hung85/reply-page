@@ -1,9 +1,9 @@
 {
-  "format": "reply-page/1",
+  "format": "reply-page/2",
   "page": {
     "id": "handbook-check",
     "title": "新人手冊改版：內容確認",
-    "intro": "這次改版有 5 個地方要請大家看。每項選一個答案；不確定就選「查證後再說」，看不懂就選「看不懂」。只寫備註也可以。",
+    "intro": "這次改版有 6 個地方要請大家看。每項選一個答案；不確定就選「查證後再說」，看不懂就選「看不懂」。只寫備註也可以。",
     "round": 1,
     "decider": "王小明",
     "respondents": ["王小明", "李小華", "陳美玲"],
@@ -52,6 +52,27 @@
       "after": "有問題請找當班組長。",
       "effect": { "approve": "改用職稱，人員異動時不必改手冊", "keep": "維持寫人名" },
       "refs": ["handbook/ch2.md:8"]
+    },
+    {
+      "id": "a-banner",
+      "type": "approve",
+      "group": "G1",
+      "where": "第 1 頁橫幅",
+      "question": "首頁橫幅改成深色底、文字置中，可以嗎？",
+      "shots": [
+        { "label": "手機", "before": "shots/r1/a-banner/m.before.webp", "after": "shots/r1/a-banner/m.after.webp" },
+        { "label": "桌面", "before": "shots/r1/a-banner/d.before.webp", "after": "shots/r1/a-banner/d.after.webp",
+          "caption": "視窗寬 960" }
+      ],
+      "source": {
+        "after": {
+          "patch": "proposals/r1/a-banner.patch",
+          "patch_hash": "9655e9c906bdac9a361e2a90d642b977d9bd1e5533664febcc6dc72b0d7d87f7",
+          "base_hash": "476f170b8f381c220e870cd2e246955b09f15a2db4db5f261da14b3bf27c5e21"
+        }
+      },
+      "effect": { "approve": "橫幅換成深色版本", "keep": "維持淺色版本" },
+      "refs": ["handbook/cover.css"]
     },
     {
       "id": "c-layout",

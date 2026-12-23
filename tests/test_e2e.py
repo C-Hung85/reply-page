@@ -67,15 +67,15 @@ def person_b(p):
 
 
 def person_c(p):
-    for iid in ("a-tone", "a-hours", "a-contact"):
+    for iid in ("a-tone", "a-hours", "a-contact", "a-banner"):
         card(p, iid).locator('button[data-choice="approve"]').click()
 
 
 @pytest.mark.page
 def test_example_round_trip(_browser, tmp_path):
     page_dir = tmp_path / "page"
-    page_dir.mkdir()
-    shutil.copy(EXAMPLE, page_dir / "items.json")
+    shutil.copytree(EXAMPLE.parent, page_dir)
+    shutil.copy(page_dir / EXAMPLE.name, page_dir / "items.json")
     run_script("build.py", page_dir)
     url = (page_dir / "review.html").resolve().as_uri()
     names = json.loads(EXAMPLE.read_text(encoding="utf-8"))["page"]["respondents"]
@@ -102,6 +102,8 @@ def test_example_round_trip(_browser, tmp_path):
     # no_bulk 的項目不會被批次核准
     hours = {r["by"]: r for r in items["a-hours"]["replies"]}
     assert hours[a_name]["bulk"] is False
+    # 有截圖的項目也不會被批次核准
+    assert items["a-banner"]["status"] == "missing"
     # 名單上還有人沒填：兩人一致也只是 incomplete
     assert items["a-tone"]["status"] == "incomplete"
     assert items["a-tone"]["pending"] == [c_name]
@@ -122,6 +124,8 @@ def test_example_round_trip(_browser, tmp_path):
     assert items["a-tone"]["status"] == "approved_with_note"
     assert items["a-hours"]["status"] == "approved"
     assert items["a-contact"]["status"] == "disagree"
+    assert items["a-banner"]["status"] == "incomplete"
+    assert sorted(items["a-banner"]["pending"]) == sorted([a_name, b_name])
     assert d["counts"]["disagree"] == 1 and d["counts"]["approved_with_note"] == 1
 
 
@@ -141,6 +145,9 @@ def test_install_copies_skill(tmp_path):
     for s in ("build.py", "readback.py", "merge.py", "fingerprint.py", "rp_items.py", "rp_replies.py"):
         assert (dest / "scripts" / s).is_file()
     assert (dest / "examples" / "items.example.json").is_file()
+    assert (dest / "examples" / "shots" / "r1" / "a-banner" / "m.after.webp").is_file()
+    assert (dest / "examples" / "proposals" / "r1" / "a-banner.patch").is_file()
+    assert (dest / "scripts" / "source.py").is_file() and (dest / "scripts" / "shoot.py").is_file()
     assert not list(dest.rglob("__pycache__"))
 
 

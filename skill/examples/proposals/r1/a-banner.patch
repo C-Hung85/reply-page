@@ -1,0 +1,10 @@
+diff --git a/handbook/cover.css b/handbook/cover.css
+index 6a010f8..b249242 100644
+--- a/handbook/cover.css
++++ b/handbook/cover.css
+@@ -1,4 +1,4 @@
+ body { margin: 0; font-family: "Microsoft JhengHei", sans-serif; }
+-.banner { padding: 24px; background: #eef2f5; color: #1d2a33; }
++.banner { padding: 40px 24px; background: #14505c; color: #fff; text-align: center; }
+ .banner h1 { margin: 0 0 8px; font-size: 28px; }
+ .banner p { margin: 0; line-height: 1.6; }
