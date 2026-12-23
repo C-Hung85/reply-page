@@ -4,6 +4,7 @@ stamp 寫 items.json；apply 寫 --repo 所在的 git 工作目錄，套用期�
 """
 import argparse
 import hashlib
+import itertools
 import json
 import os
 import re
@@ -30,6 +31,7 @@ _DIFF_COMMAND = ("git diff --binary --no-renames --no-ext-diff --no-textconv "
 _GIT_HEADER = re.compile(rb'diff --git (?:a/(.+) b/\1|"a/(.+)" "b/\2")\r?')
 # 不讓使用者的 git 設定改寫或拒收修改檔內容
 _APPLY = ["apply", "--whitespace=nowarn"]
+_CONFLICT = "修改互相衝突，沒有套用任何修改。衝突的項目："
 _BACKUP_PREFIX = "reply-page-backup-"
 # 一次傳給 git 的路徑字元數上限（Windows 單一命令列上限為 32767）
 _ARGS_LIMIT = 8000
@@ -54,8 +56,10 @@ class Check:
 
 def _run(cwd: Path, args: list[str], data: bytes | None = None) -> subprocess.CompletedProcess:
     cmd = ["git", "-C", str(cwd), "--literal-pathspecs", *args]
+    # -v 的輸出會被解析，固定用英文
+    env = {**os.environ, "LC_ALL": "C"} if "-v" in args else None
     try:
-        return subprocess.run(cmd, input=data if data is not None else b"", capture_output=True)
+        return subprocess.run(cmd, input=data if data is not None else b"", capture_output=True, env=env)
     except OSError as e:
         if shutil.which("git") is None:
             raise SourceError("找不到 git（PATH 上沒有）")
@@ -156,6 +160,211 @@ def base_hash(paths: list[str], repo: Path) -> str:
     return hashlib.sha256("".join(lines).encode("utf-8", errors="surrogateescape")).hexdigest()
 
 
+def _patch_bytes(patch: Path) -> bytes:
+    """修改檔內容，結尾補上換行，可以直接串接。"""
+    content = patch.read_bytes()
+    return content if content.endswith(b"\n") else content + b"\n"
+
+
+def _sections(content: bytes) -> list[tuple[bytes, bytes]]:
+    """修改檔逐檔的 (標頭, 內容段落)，順序同 patch_paths。空檔與只改權限的沒有內容段落。"""
+    out = []
+    for section in re.split(rb"(?m)^(?=diff --git )", content)[1:]:
+        body = re.search(rb"(?m)^(?:@@|GIT binary patch)", section)
+        cut = body.start() if body else len(section)
+        out.append((section[:cut], section[cut:]))
+    return out
+
+
+def _additions(content: bytes, paths: list[str], fold) -> dict:
+    """修改檔新增的檔案：{比對用路徑: (路徑, 權限列, 內容段落)}。paths 是 patch_paths 的結果（順序同段落）。"""
+    out = {}
+    for path, (header, body) in zip(paths, _sections(content)):
+        mode = re.search(rb"(?m)^new file mode (\d+)", header)
+        if mode:
+            out[fold(path)] = (path, mode[1], body.rstrip(b"\r\n"))
+    return out
+
+
+def _lost_additions(top: Path, patches: list) -> list[tuple]:
+    """git apply 接受串接、卻會丟掉內容的新增組合。
+
+    兩個項目新增同一路徑而內容或權限不同（只留下後者），或一個新增的檔案是另一個的上層資料夾
+    （底下的檔案不見）。patches：[(項目 id, 修改檔內容, 涉及的檔案)]。回傳 [(索引, 索引, 路徑)]。
+    """
+    r = _run(top, ["config", "--type=bool", "--get", "core.ignorecase"])
+    fold = str.lower if _text(r.stdout).strip() == "true" else str
+    added = [_additions(content, paths, fold) for _, content, paths in patches]
+    out = []
+    for i, j in itertools.combinations(range(len(patches)), 2):
+        if patches[i][0] == patches[j][0]:
+            continue
+        a, b = added[i], added[j]
+        lost = {a[k][0] for k in a.keys() & b.keys() if a[k][1:] != b[k][1:]}
+        for x, y in ((a, b), (b, a)):
+            for key in y:
+                for parent in _parents(key):
+                    if parent in x:
+                        lost |= {x[parent][0], y[key][0]}
+        if lost:
+            out.append((i, j, sorted(lost)))
+    return out
+
+
+@dataclass
+class _Hunk:
+    """文字修改的一段。行號屬於原檔，0 起算、不含迄；各行含換行字元（沒有換行的檔尾除外）。"""
+    start: int
+    old: list[bytes] = field(default_factory=list)   # 涵蓋的原檔各行，含上下文
+    edits: list[list] = field(default_factory=list)   # [起, 迄, 新的各行]，不含上下文
+
+    @property
+    def end(self) -> int:
+        return self.start + len(self.old)
+
+
+def _hunks(body: bytes) -> list[_Hunk]:
+    """解析一個檔案的文字修改。"""
+    out = []
+    old_left = new_left = 0
+    edit = target = None   # 進行中的修改；最近一行所在的清單
+    for line in body.split(b"\n"):
+        if line.startswith(b"\\"):   # 前一行沒有換行
+            if target:
+                target[-1] = target[-1].removesuffix(b"\n")
+        elif old_left or new_left:
+            hunk, kind, text = out[-1], line[:1], line[1:] + b"\n"
+            if kind not in (b"-", b"+"):   # 上下文；空行可能省略開頭的空白
+                edit = None
+            elif edit is None:
+                edit = [hunk.end, hunk.end, []]
+                hunk.edits.append(edit)
+            target = edit[2] if kind == b"+" else hunk.old
+            target.append(text)
+            if kind == b"-":
+                edit[1] = hunk.end
+            old_left -= kind != b"+"
+            new_left -= kind != b"-"
+        elif m := re.match(rb"@@ -(\d+)(?:,(\d+))? \+\d+(?:,(\d+))? @@", line):
+            old_left, new_left = (1 if n is None else int(n) for n in m.group(2, 3))
+            # 不含原檔任何一行時，標頭寫的是前一行
+            out.append(_Hunk(int(m[1]) - (old_left > 0)))
+            edit = target = None
+    return out
+
+
+def _collide(a: _Hunk, b: _Hunk) -> bool:
+    """一邊的修改落在另一邊涵蓋的行（含上下文），或兩邊在同一點加入內容。"""
+    return (any(start < h.end and h.start < end for g, h in ((a, b), (b, a)) for start, end, _ in g.edits)
+            or any(x[0] == x[1] == y[0] == y[1] for x in a.edits for y in b.edits))
+
+
+def _merge_hunks(items: list[list[_Hunk]]) -> bytes | None:
+    """把各項目對同一份原檔的修改合成一個內容段落，行號照原檔計算；互相碰到時回傳 None。"""
+    if any(_collide(a, b) for x, y in itertools.combinations(items, 2) for a in x for b in y):
+        return None
+    merged: list[_Hunk] = []
+    for h in sorted(itertools.chain(*items), key=lambda h: (h.start, h.end)):
+        if merged and h.start <= merged[-1].end:   # 上下文重疊或相連
+            last = merged[-1]
+            shared = last.end - h.start
+            if last.old[h.start - last.start:][:len(h.old)] != h.old[:shared]:
+                return None   # 行號和內容對不起來
+            last.old += h.old[shared:]
+            last.edits += h.edits
+        else:
+            merged.append(_Hunk(h.start, list(h.old), list(h.edits)))
+    out, shift = [], 0
+    for h in merged:
+        lines, pos, added = [], h.start, 0
+        for start, end, new in sorted(h.edits, key=lambda e: e[:2]):
+            lines += [b" " + x for x in h.old[pos - h.start:start - h.start]]
+            lines += [b"-" + x for x in h.old[start - h.start:end - h.start]]
+            lines += [b"+" + x for x in new]
+            added += len(new) - (end - start)
+            pos = end
+        lines += [b" " + x for x in h.old[pos - h.start:]]
+        count = len(h.old) + added
+        out.append(b"@@ -%d,%d +%d,%d @@\n" % (h.start + bool(h.old), len(h.old),
+                                              h.start + shift + bool(count), count))
+        out += [x if x.endswith(b"\n") else x + b"\n\\ No newline at end of file\n" for x in lines]
+        shift += added
+    return b"".join(out)
+
+
+def _merge_file(sections: list[tuple[bytes, bytes]]) -> tuple[bytes, bytes] | None:
+    """不同項目對同一個檔案的段落合成一個 (標頭, 內容段落)；不能合併時回傳 None。"""
+    if any(re.search(rb"(?m)^(?:new|deleted) file mode ", header) for header, _ in sections):
+        # 新增同一個檔案而內容、權限都相同時留一份；刪除不能和別的修改並存
+        modes = [re.search(rb"(?m)^new file mode (\d+)", header) for header, _ in sections]
+        same = len({(m and m[1], body.rstrip(b"\r\n")) for m, (_, body) in zip(modes, sections)}) == 1
+        return sections[0] if all(modes) and same else None
+    changed = [s for s in sections if s[1]]
+    if len(changed) > 1 and any(body.startswith(b"GIT binary patch") for _, body in changed):
+        return None
+    header, body = changed[0] if changed else sections[0]
+    # 權限的修改可能在另一項
+    modes = [m[0] for h, _ in sections if (m := re.search(rb"(?m)^old mode .*\nnew mode .*\n", h))]
+    if modes and modes[0] not in header:
+        first, rest = header.split(b"\n", 1)
+        header = first + b"\n" + modes[0] + rest
+    if len(changed) > 1:
+        body = _merge_hunks([_hunks(body) for _, body in changed])
+    return None if body is None else (header, body)
+
+
+def _join(top: Path, patches: list) -> bytes | None:
+    """把各項目的修改檔串成一份 git apply 的輸入；不能一起精確套用時回傳 None。不寫任何檔案。
+
+    多個項目動到的檔案合成一個段落：同一檔案分成多個段落時，git 從前一段改過的內容找位置，會落在
+    內容相同的別處，寫出的換行也不照 .gitattributes。patches：[(項目 id, 修改檔內容, 涉及的檔案)]。
+    """
+    if len(patches) == 1:
+        return patches[0][1]
+    by_path: dict[str, list] = {}
+    for _, content, paths in patches:
+        for path, section in zip(paths, _sections(content)):
+            by_path.setdefault(path, []).append(section)
+    if all(len(sections) == 1 for sections in by_path.values()):
+        return b"".join(content for _, content, _ in patches)
+    out, shared = [], []
+    for sections in by_path.values():
+        merged = sections[0]
+        if len(sections) > 1:
+            merged = _merge_file(sections)
+            if merged is None:
+                return None
+            shared += merged
+        out += merged
+    # git 逐段回報實際位置和標頭行號的差距；有差距就不是原本的位置
+    r = _run(top, [*_APPLY, "--check", "-v", "-"], b"".join(shared))
+    if r.returncode or re.search(rb"(?m)^Hunk #\d+ succeeded at .*\(offset ", r.stderr):
+        return None
+    return b"".join(out)
+
+
+def _conflicts(top: Path, patches: list) -> list[tuple]:
+    """不同項目的修改檔兩兩比對，回傳不能一起套用的組合。不寫任何檔案。
+
+    動到相同檔案的試著合成一份輸入，另外檢查 git 不會擋的新增組合。
+    patches：[(項目 id, 版本, 修改檔, 涉及的檔案)]。
+    """
+    named = [(p[0], _patch_bytes(p[2]), p[3]) for p in patches]
+    lost = {(i, j): paths for i, j, paths in _lost_additions(top, named)}
+    out = []
+    for i, j in itertools.combinations(range(len(patches)), 2):
+        a, b = patches[i], patches[j]
+        if a[0] == b[0]:
+            continue
+        paths = set(lost.get((i, j), ()))
+        shared = set(a[3]) & set(b[3])
+        if shared and _join(top, [named[i], named[j]]) is None:
+            paths |= shared
+        if paths:
+            out.append((a, b, sorted(paths)))
+    return out
+
+
 def _sources(item: dict) -> dict:
     source = item["source"]
     if not isinstance(source, dict) or not all(e is None or isinstance(e, dict) for e in source.values()):
@@ -174,6 +383,7 @@ def stamp(page_dir: Path, repo: Path) -> list[str]:
     """算出各修改檔的 patch_hash 與 base_hash 寫回 items.json，回傳有變動的項目 id。
 
     任何一個修改檔有問題就整份不寫。改寫掉原有的指紋時，逐項印警告。
+    不同項目的修改檔無法一起套用時，逐組印警告，指紋照寫。
     """
     page_dir = Path(page_dir)
     items_path = page_dir / "items.json"
@@ -188,11 +398,12 @@ def stamp(page_dir: Path, repo: Path) -> list[str]:
 
     changed = []
     replaced: dict = {}   # 項目 id -> 被改寫的欄位
+    patches = []   # (項目 id, 版本, 修改檔, 涉及的檔案)
     for item in items:
         if "source" not in item:
             continue
         iid = item.get("id")
-        for entry in _sources(item).values():
+        for variant, entry in _sources(item).items():
             if entry is None:
                 continue
             patch = _patch_file(entry, page_dir, iid)
@@ -208,6 +419,7 @@ def stamp(page_dir: Path, repo: Path) -> list[str]:
             r = _run(top, [*_APPLY, "--check", str(patch.resolve())])
             if r.returncode:
                 raise SourceError(f"{iid}：修改檔無法套用到目前的原始碼：{entry['patch']}\n{_text(r.stderr).strip()}")
+            patches.append((iid, variant, patch, paths))
             hashes = {"patch_hash": file_sha256(patch), "base_hash": base_hash(paths, top)}
             for key, value in hashes.items():
                 old = entry.get(key)
@@ -230,6 +442,10 @@ def stamp(page_dir: Path, repo: Path) -> list[str]:
         what = "、".join(f"{name}變了" for key, name in _STAMPED.items() if key in keys)
         print(f"警告：{iid}：{what}，指紋已改寫；這一項的截圖要重截到新資料夾"
               "（改動之後已經重截的不用再做）", file=sys.stderr)
+    for a, b, shared in _conflicts(top, patches):
+        print(f"警告：{a[0]}（{a[1]}）與 {b[0]}（{b[1]}）的修改無法一起套用（都動到 {'、'.join(shared)}），"
+              "兩者都核准時 apply 會整批不套用；請把兩處修改併成同一項，或分開到不相鄰的行後重做修改檔",
+              file=sys.stderr)
     return changed
 
 
@@ -404,6 +620,18 @@ def _roll_back(top: Path, saved: dict, new_dirs: list[str], backup: Path) -> str
             f"套用前的內容備份在 {backup}（manifest.json 列出路徑與副本的對應）；還原後請刪除該資料夾")
 
 
+def _unfit(top: Path, patches: list) -> list[str]:
+    """逐項累加，找出加入後就套不上的項目。"""
+    good, out = [], []
+    for patch in patches:
+        data = _join(top, [*good, patch])
+        if data is None or _run(top, [*_APPLY, "--check", "-"], data).returncode:
+            out.append(patch[0])
+        else:
+            good.append(patch)
+    return out
+
+
 def apply(page_dir: Path, round_: int, repo: Path, only: list[str] = ()) -> list[str]:
     """套用核准的修改檔（全有或全無），回傳已套用的項目 id。"""
     top = _toplevel(repo)
@@ -430,20 +658,24 @@ def apply(page_dir: Path, round_: int, repo: Path, only: list[str] = ()) -> list
                           "請先讀備註（source.py check 會列出）；沒有要求修改的，"
                           "用 --only 列出這次要套用的全部 id")
 
-    patches = []
-    for c in checks:
-        if c.patch is not None:
-            content = c.patch.read_bytes()
-            patches.append((c, content if content.endswith(b"\n") else content + b"\n"))
+    patches = [(c.item, _patch_bytes(c.patch), patch_paths(c.patch, top)) for c in checks if c.patch is not None]
     if not patches:
         return []
 
+    lost = _lost_additions(top, patches)
+    if lost:
+        names = [patches[n][0] for n in sorted({n for i, j, _ in lost for n in (i, j)})]
+        raise SourceError(_CONFLICT + ", ".join(names))
+    data = _join(top, patches)
+    if data is None:
+        raise SourceError(_CONFLICT + ", ".join(_unfit(top, patches)))
+
     # git apply 寫入中途失敗（例如檔案被其他程式占用）時不會自行復原，所以先留底
-    saved = _read_files(top, list(dict.fromkeys(p for c, _ in patches for p in patch_paths(c.patch, top))))
+    saved = _read_files(top, list(dict.fromkeys(p for _, _, paths in patches for p in paths)))
     new_dirs = sorted({d for rel in saved for d in _parents(rel) if not (top / d).is_dir()})
     backup = _write_backup(gitdir, saved)
     try:
-        r = _run(top, [*_APPLY, "-"], b"".join(content for _, content in patches))
+        r = _run(top, [*_APPLY, "-"], data)
     except BaseException:
         message = _roll_back(top, saved, new_dirs, backup)
         if message:
@@ -451,21 +683,15 @@ def apply(page_dir: Path, round_: int, repo: Path, only: list[str] = ()) -> list
         raise
     if r.returncode == 0:
         _remove_backup(backup)
-        return [c.item for c, _ in patches]
+        return [iid for iid, _, _ in patches]
 
     stderr = _text(r.stderr).strip()
     message = _roll_back(top, saved, new_dirs, backup)
     if message:
         raise SourceError(f"{message}\n{stderr}")
-    # 逐項累加，找出加入後就套不上的項目
-    good, conflicts = b"", []
-    for c, content in patches:
-        if _run(top, [*_APPLY, "--check", "-"], good + content).returncode:
-            conflicts.append(c.item)
-        else:
-            good += content
+    conflicts = _unfit(top, patches)
     if conflicts:
-        raise SourceError(f"修改互相衝突，沒有套用任何修改。衝突的項目：{', '.join(conflicts)}")
+        raise SourceError(_CONFLICT + ", ".join(conflicts))
     raise SourceError(f"套用失敗，沒有套用任何修改：{stderr}")
 
 

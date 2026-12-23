@@ -96,6 +96,25 @@ def _who(r: dict) -> str:
     return f"（未填姓名，代號 {r['respondent_id'][:8] or r.get('file') or r.get('_file', '')}）"
 
 
+def _adopt_names(replies: list[dict]) -> dict[str, str]:
+    """沒填姓名的回覆：同一個 respondent_id 在本輪恰好用過一個姓名時，視為那個人的回覆。
+
+    只改記憶體裡的 by，不改回覆檔；併入的回覆加上 _adopted。回傳 {代號: 姓名}。
+    """
+    named: dict[str, dict[str, str]] = {}   # respondent_id -> {正規化姓名: 顯示姓名}
+    for r in replies:
+        name = normalize_name(r["by"])
+        if name and r["respondent_id"]:
+            named.setdefault(r["respondent_id"], {}).setdefault(name, r["by"])
+    adopted: dict[str, str] = {}
+    for r in replies:
+        names = named.get(r["respondent_id"], {})
+        if not normalize_name(r["by"]) and len(names) == 1:
+            r["by"] = adopted[r["respondent_id"]] = next(iter(names.values()))
+            r["_adopted"] = True
+    return adopted
+
+
 def merge_round(page_dir: Path, round_: int | None = None) -> dict:
     page_dir = Path(page_dir)
     if round_ is None:
@@ -114,6 +133,7 @@ def merge_round(page_dir: Path, round_: int | None = None) -> dict:
     respondents = [n for n in page.get("respondents", []) if isinstance(n, str)]
 
     replies, unreadable = _read_replies(page_dir, round_, snapshot)
+    adopted = _adopt_names(replies)
 
     # 填寫者（正規化姓名；沒填姓名的依 respondent_id）
     names: dict[str, str] = {}       # key -> 顯示姓名
@@ -123,6 +143,7 @@ def merge_round(page_dir: Path, round_: int | None = None) -> dict:
     # 每人每項：at 最新者勝出（清除紀錄也參與），其餘為重複
     per_item: dict[str, dict[str, dict]] = {i["id"]: {} for i in items}
     dups: dict[str, list[tuple[str, dict]]] = {i["id"]: [] for i in items}
+    adopted_files = {r["_file"] for r in replies if r.get("_adopted")}   # 一個檔案是一份回覆
     for r in replies:
         key = _person_key(r)
         for iid, e in r["replies"].items():
@@ -139,6 +160,12 @@ def merge_round(page_dir: Path, round_: int | None = None) -> dict:
                 old = rec                  # 這一筆較舊，列為重複
             if not is_tombstone(old):
                 dups[iid].append((key, old))
+    # 併入且勝出的回覆才影響結果，紀錄只列這些
+    adopted_items: dict[str, list] = {}
+    for iid, winners in per_item.items():
+        for r in winners.values():
+            if r["file"] in adopted_files:
+                adopted_items.setdefault(r["respondent_id"], []).append(iid)
     # 重複回覆註明最後勝出的是同一人的清除紀錄（cleared）還是較新的回覆（reply）
     for iid, lst in dups.items():
         dups[iid] = [dict(old, superseded_by="cleared" if is_tombstone(per_item[iid][key]) else "reply")
@@ -228,6 +255,8 @@ def merge_round(page_dir: Path, round_: int | None = None) -> dict:
         "missing_people": missing_people,
         "unexpected_people": unexpected,
         "ambiguous_people": ambiguous,
+        "adopted_names": [{"respondent_id": rid, "name": adopted[rid], "items": iids}
+                          for rid, iids in sorted(adopted_items.items())],
         "unreadable_files": unreadable,
         "counts": counts,
     }
@@ -272,7 +301,8 @@ def render_markdown(decisions: dict, snapshot: dict) -> str:
         for i in rows:
             d = decisions["items"][i["id"]]
             st = d["status"]
-            lines.append(f"### {_md_text(i['id'])}　{_md_text(i.get('where', ''))}　→ {STATUS_LABEL.get(st, st)}（{st}）")
+            label = "維持原版" if st == "kept" and "shots" in i else STATUS_LABEL.get(st, st)
+            lines.append(f"### {_md_text(i['id'])}　{_md_text(i.get('where', ''))}　→ {label}（{st}）")
             lines.append(f"問題：{_md_text(i.get('question', ''))}")
             if "shots" in i:
                 lines.append(_shots_line(i))
@@ -295,10 +325,14 @@ def render_markdown(decisions: dict, snapshot: dict) -> str:
     lines += ["", "## 名單外填寫者", ""]
     lines += [f"- {_md_text(n)}" for n in decisions["unexpected_people"]] or ["（無）"]
     lines += ["", "## 需要核對的填寫者", ""]
-    lines += [f"- {_md_text(a['name'])}：同一姓名有多個填寫者代號（{'、'.join(_md_text(x) for x in a['respondent_ids'])}），"
+    lines += [f"- 填寫者代號 {_md_text(a['respondent_id'])} 沒填姓名的回覆已併入「{_md_text(a['name'])}」（這個代號只用過這一個姓名）："
+              f"{'、'.join(_md_text(i) for i in a['items'])}"
+              for a in decisions["adopted_names"]]
+    checks = [f"- {_md_text(a['name'])}：同一姓名有多個填寫者代號（{'、'.join(_md_text(x) for x in a['respondent_ids'])}），"
               "可能是換電腦，也可能是同名的兩人" if "name" in a else
               f"- 填寫者代號 {_md_text(a['respondent_id'])} 用過多個姓名（{'、'.join(_md_text(n) for n in a['names'])}），"
-              "可能是同一人改名；確認前，統計、填寫者與「還沒填」名單會把這幾個姓名都算進去" for a in decisions["ambiguous_people"]] or ["（無）"]
+              "可能是同一人改名；確認前，統計、填寫者與「還沒填」名單會把這幾個姓名都算進去" for a in decisions["ambiguous_people"]]
+    lines += checks or ([] if decisions["adopted_names"] else ["（無）"])
     lines += ["", "全部填寫者姓名（請核對是否有人用了不同寫法）：" + ("、".join(_md_text(n) for n in decisions["people"]) or "（無）")]
     if decisions["unreadable_files"]:
         lines += ["", "## 無法讀取的回覆檔", ""]

@@ -440,3 +440,109 @@ def test_markdown_lists_shots(tmp_page):
         "- 截圖：手機（原版 shots/r1/c-1/0.before.png、併入前一頁 shots/r1/c-1/0.merge.png、"
         "拆成兩頁 shots/r1/c-1/0.split.png）",
     ]
+
+
+@pytest.mark.parametrize("with_shots, label", [(True, "維持原版"), (False, "維持原樣")])
+def test_markdown_kept_label(tmp_page, with_shots, label):
+    if with_shots:
+        add_shots(tmp_page, "a-1")
+    build_page(tmp_page)
+    _put(tmp_page, "甲", {"a-1": _entry(tmp_page, "a-1", "keep")})
+    d = merge.merge_round(tmp_page, 1)
+    md = merge.render_markdown(d, load_snapshot(tmp_page, 1))
+    head = next(line for line in md.splitlines() if line.startswith("### a-1"))
+    assert head.endswith(f"→ {label}（kept）")
+    assert d["items"]["a-1"]["choice"] == "keep"
+
+
+# ---- 沒填姓名的回覆併入同一代號唯一的姓名 ----
+
+RID_A, RID_B = "aaaa000011112222", "bbbb000011112222"
+T0 = "2026-12-21T08:00:00Z"
+
+
+def test_unnamed_replies_count_as_the_only_name_of_their_id(page):
+    """電腦版（代號 A）有姓名；手機版（代號 B）先有三筆沒姓名、後有兩筆有姓名。"""
+    _put(page, "甲", {"a-1": _entry(page, "a-1", "approve", at=T1),
+                      "c-1": _entry(page, "c-1", "none", at=T1)}, rid=RID_A)
+    _put(page, "", {"a-1": _entry(page, "a-1", "keep", at=T2),
+                    "a-2": _entry(page, "a-2", "approve", at=T2),
+                    "c-1": _entry(page, "c-1", "none", note="手機", at=T0)}, rid=RID_B)
+    _put(page, "甲", {"a-2": _entry(page, "a-2", "keep", at=T0),
+                      "s-1": _entry(page, "s-1", "skip", at=T2)}, rid=RID_B)
+    d = merge.merge_round(page)
+    assert d["people"] == ["甲"]
+    got = {i: (d["items"][i]["status"], [r["by"] for r in d["items"][i]["replies"]]) for i in d["items"]}
+    assert got["a-1"] == ("kept", ["甲"]) and got["a-2"] == ("approved", ["甲"])
+    assert got["c-1"] == ("none", ["甲"])
+    assert "disagree" not in d["counts"]
+    assert d["ambiguous_people"] == [{"name": "甲", "respondent_ids": [RID_A, RID_B]}]
+    assert d["adopted_names"] == [{"respondent_id": RID_B, "name": "甲", "items": ["a-1", "a-2"]}]   # c-1 的無姓名回覆較舊，已被取代
+    sec = merge.render_markdown(d, load_snapshot(page, 1)).split("## 需要核對的填寫者")[1]
+    line = next(l for l in sec.splitlines() if "已併入" in l)
+    assert f"填寫者代號 {RID_B} 沒填姓名的回覆已併入「甲」" in line and line.endswith("：a-1、a-2")
+    assert "多個姓名" not in sec
+
+
+def test_unnamed_replies_stay_separate_when_id_has_two_names(page):
+    _put(page, "甲", {"a-1": _entry(page, "a-1", "approve", at=T0)}, rid=RID_A)
+    _put(page, "乙", {"a-2": _entry(page, "a-2", "approve", at=T0)}, rid=RID_A)
+    _put(page, "", {"a-1": _entry(page, "a-1", "keep", at=T1)}, rid=RID_A)
+    d = merge.merge_round(page)
+    assert d["items"]["a-1"]["status"] == "disagree" and len(d["people"]) == 3
+    assert d["adopted_names"] == []
+    assert [a["respondent_id"] for a in d["ambiguous_people"]] == [RID_A]
+    assert len(d["ambiguous_people"][0]["names"]) == 3
+
+
+def test_ids_without_any_name_stay_separate(page):
+    _put(page, "甲", {"a-1": _entry(page, "a-1", "approve", at=T0)}, rid=RID_A)
+    _put(page, "", {"a-1": _entry(page, "a-1", "keep", at=T1)}, rid=RID_B)
+    d = merge.merge_round(page)
+    assert d["items"]["a-1"]["status"] == "disagree" and len(d["people"]) == 2
+    assert d["adopted_names"] == []
+    assert "已併入" not in merge.render_markdown(d, load_snapshot(page, 1))
+
+
+@pytest.mark.parametrize("cleared_by, replied_by", [("", "甲"), ("甲", "")], ids=["unnamed", "named"])
+def test_newest_tombstone_wins_between_named_and_unnamed(page, cleared_by, replied_by):
+    _put(page, replied_by, {"a-1": _entry(page, "a-1", "approve", at=T1)}, rid=RID_A)
+    _put(page, cleared_by, {"a-1": _entry(page, "a-1", "", at=T2)}, rid=RID_A)
+    d = merge.merge_round(page)
+    assert d["items"]["a-1"]["status"] == "missing"
+    assert [r["superseded_by"] for r in d["items"]["a-1"]["duplicates"]] == ["cleared"]
+
+
+def test_newer_unnamed_reply_beats_older_named_one_and_pending(page):
+    snap = page / "rounds" / "r1" / "items.json"
+    data = json.loads(snap.read_text(encoding="utf-8"))
+    data["page"]["respondents"] = ["甲"]
+    snap.write_text(json.dumps(data, ensure_ascii=False), encoding="utf-8")
+    _put(page, "甲", {"a-1": _entry(page, "a-1", "approve", at=T1)}, rid=RID_A)
+    _put(page, "", {"a-1": _entry(page, "a-1", "keep", at=T2),
+                    "a-2": _entry(page, "a-2", "approve", at=T2)}, rid=RID_A)
+    d = merge.merge_round(page)
+    assert d["items"]["a-1"]["status"] == "kept" and d["items"]["a-2"]["status"] == "approved"
+    assert d["items"]["a-2"]["pending"] == [] and d["missing_people"] == [] and d["unexpected_people"] == []
+    assert [r["choice"] for r in d["items"]["a-1"]["duplicates"]] == ["approve"]
+
+
+def test_adopted_reply_that_was_superseded_is_not_reported(page):
+    _put(page, "", {"a-1": _entry(page, "a-1", "keep", at=T0)}, rid=RID_A)
+    _put(page, "甲", {"a-1": _entry(page, "a-1", "approve", at=T1)}, rid=RID_A)
+    d = merge.merge_round(page)
+    assert d["items"]["a-1"]["status"] == "approved" and d["adopted_names"] == []
+    md = merge.render_markdown(d, load_snapshot(page, 1))
+    assert "已併入" not in md and "（無）" in md.split("## 需要核對的填寫者")[1]
+
+
+def test_replaced_tombstones_do_not_mark_named_replies_as_adopted(page):
+    """沒填姓名的清除紀錄全被較新的具名回覆取代：沒有併入的回覆。"""
+    ids = ("a-1", "a-2", "c-1")
+    for by, choice, hour in (("", "", "01"), ("甲", "approve", "02")):
+        for n in range(4):
+            replies = {i: _entry(page, i, choice if i != "c-1" else "", at=f"2026-12-20T{hour}:00:0{n}Z") for i in ids}
+            assert _put(page, by, replies, rid=RID_A)
+    d = merge.merge_round(page)
+    assert d["items"]["a-1"]["status"] == "approved"
+    assert d["adopted_names"] == []

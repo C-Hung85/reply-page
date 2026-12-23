@@ -452,3 +452,99 @@ def test_broken_shot_shows_label_and_text(browser_page, make, width):
     assert broken.inner_text() == "手機：新版 的圖片無法顯示"
     assert ver(p, "p-1", "after").locator("img").count() == 0
     assert ver(p, "p-1", "before").locator("img").count() == 1
+
+
+def test_keep_label_on_shots_items(browser_page, make):
+    """有截圖的項目，keep 在按鈕、建議、影響都顯示「維持原版」；沒有截圖的仍是「維持原文」。"""
+    p = browser_page
+    extra = {"recommend": {"choice": "keep"}, "effect": {"keep": "不動"}}
+    make([approve(**extra), approve("t-1", **extra)], {"p-1": {}})
+    for iid, label, other in (("p-1", "維持原版", "維持原文"), ("t-1", "維持原文", "維持原版")):
+        assert card(p, iid).locator('.choices button[data-choice="keep"]').inner_text() == label
+        assert card(p, iid).locator(".rec").text_content() == f"★ 建議：{label}"
+        assert card(p, iid).locator(".rp-effects li").all_text_contents() == [f"{label}：不動"]
+        assert other not in card(p, iid).text_content()
+
+
+# ---- 長圖的裁切 ----
+
+def after_image(size, name="after"):
+    return {f"shots/r1/p-1/0.{name}.png": png(f"{name}-{size}", *size)}
+
+
+def stacked(d):
+    d["items"][0]["shots"][0].update(layout="stack")
+
+
+def clipping(p, key="after"):
+    """圖載入後等版面穩定，回傳（有提示, 有虛線邊, 整張露出）。"""
+    box(p, "p-1", key)
+    p.evaluate("new Promise(r => requestAnimationFrame(() => requestAnimationFrame(r)))")
+    v = ver(p, "p-1", key)
+    frame = v.locator(".rp-frame")
+    return (v.locator(".rp-clipped").get_attribute("hidden") is None,
+            frame.evaluate("e => getComputedStyle(e).borderBottomStyle === 'dashed'"),
+            frame.evaluate("e => e.scrollHeight <= e.clientHeight"))
+
+
+WHOLE, CLIPPED = (False, False, True), (True, True, False)
+
+
+@BOTH
+def test_long_image_shrunk_by_column_is_not_marked(browser_page, make, width):
+    p = browser_page
+    make([approve()], {"p-1": {}}, width=width, files=after_image((1280, 1465)))
+    assert box(p, "p-1", "after")["height"] <= 421
+    assert clipping(p) == WHOLE
+
+
+# 原始寬度 180 px 比欄寬窄，顯示尺寸就是原始尺寸（加 2 px 邊框），上限 420 px
+@BOTH
+@pytest.mark.parametrize("height, expected", [(460, WHOLE), (480, WHOLE), (484, CLIPPED), (600, CLIPPED)])
+def test_clipped_only_when_enough_is_hidden(browser_page, make, width, height, expected):
+    p = browser_page
+    make([approve()], {"p-1": {}}, width=width, files=after_image((180, height)))
+    assert clipping(p) == expected
+    if expected == WHOLE:  # 整張照原尺寸顯示，不縮小
+        assert box(p, "p-1", "after")["height"] == height + 2
+
+
+def test_clipping_follows_width_changes(browser_page, make):
+    p = browser_page
+    make([approve()], {"p-1": {}}, tweak=stacked, files=after_image((1000, 1400)))
+    assert clipping(p) == CLIPPED
+    p.set_viewport_size({"width": NARROW, "height": 800})  # 跨過斷點
+    assert clipping(p) == WHOLE
+    p.set_viewport_size({"width": 640, "height": 800})  # 同一版面內調整寬度
+    assert clipping(p) == CLIPPED
+    p.set_viewport_size({"width": NARROW, "height": 800})
+    assert clipping(p) == WHOLE
+    p.set_viewport_size({"width": WIDE, "height": 800})
+    assert clipping(p) == CLIPPED
+
+
+def test_clipping_without_resize_observer(browser_page, make):
+    p = browser_page
+    p.add_init_script("delete window.ResizeObserver;")
+    make([approve()], {"p-1": {}}, tweak=stacked, files=after_image((1000, 1400)))
+    assert clipping(p) == CLIPPED
+    p.set_viewport_size({"width": NARROW, "height": 800})
+    assert clipping(p) == WHOLE
+
+
+def test_narrow_switching_between_clipped_and_whole(browser_page, make):
+    p = browser_page
+    make([approve(f"f-{i}") for i in range(12)] + [approve()], {"p-1": {}}, width=NARROW,
+         files={**after_image((180, 700), "before"), **after_image((180, 470))})
+    assert ver(p, "p-1", "after").locator("img").get_attribute("src") is None  # 還沒載入
+    ys = []
+    for key, expected in (("after", WHOLE), ("before", CLIPPED), ("after", WHOLE)):
+        shot(p, "p-1").locator(f'button[data-show="{key}"]').click()
+        assert clipping(p, key) == expected
+        assert ver(p, "p-1", key).locator(".rp-clipped").is_visible() == (expected == CLIPPED)
+        ys.append(box(p, "p-1", key)["y"])
+    assert len(set(ys)) == 1, ys
+    p.set_viewport_size({"width": WIDE, "height": 800})  # 左右並排時兩張的頂端一致
+    assert clipping(p, "before") == CLIPPED and clipping(p, "after") == WHOLE
+    b, a = boxes(p, "p-1", ["before", "after"])
+    assert b["y"] == a["y"]

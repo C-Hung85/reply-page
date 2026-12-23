@@ -110,9 +110,13 @@ summary { cursor: pointer; min-height: 32px; padding: 4px 0; }
 .rp-ver > button { grid-row: 5; }
 .rp-frame img { display: block; margin: 0 auto; width: auto; height: auto; max-width: 100%; max-height: 420px; border: 1px solid var(--line); border-radius: 6px; }
 .rp-frame img:not([src]) { width: 100%; height: 160px; }
-.rp-ver[data-long] .rp-frame { max-height: 420px; overflow: hidden; border-bottom: 2px dashed var(--line); }
+/* data-long：長圖，不縮小；data-clipped：超出上限夠多，只顯示上半部 */
 .rp-ver[data-long] .rp-frame img { max-height: none; }
+.rp-ver[data-clipped] .rp-frame { max-height: 420px; overflow: hidden; border-bottom: 2px dashed var(--line); }
 .rp-ver[data-long="phone"] .rp-frame { width: 100%; max-width: 360px; align-self: center; justify-self: center; }
+/* 格線排版時 align-self 是上下方向：裁切與整張顯示的圖框高度不同，一律靠上，圖的頂端才一致 */
+.rp-shots:not([data-wide]) .rp-ver[data-long] .rp-frame,
+.rp-shots[data-wide] .rp-shot[data-layout="side"] .rp-ver[data-long] .rp-frame { align-self: start; }
 .rp-switch { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 6px; margin: 4px 0 8px; }
 .rp-shots[data-wide] .rp-switch { display: none; }
 .rp-shots:not([data-wide]) .rp-ver:not([data-current]) > * { visibility: hidden; }
@@ -265,6 +269,7 @@ summary { cursor: pointer; min-height: 32px; padding: 4px 0; }
     pickA: "第一張的版本", pickB: "第二張的版本",
     prevShot: "上一個視角", nextShot: "下一個視角", close: "關閉",
     pick: function (s) { return "選「" + s + "」"; },
+    keepShots: "維持原版",  // 有截圖的項目的 keep
     choices: {
       approve: "核准", keep: "維持原文", none: "都不要", skip: "不需要",
       verify: "查證後再說", unclear: "看不懂", discuss: "討論"
@@ -416,6 +421,7 @@ summary { cursor: pointer; min-height: 32px; padding: 4px 0; }
       var o = (it.options || []).filter(function (x) { return x.id === oid; })[0];
       return o ? o.label : oid;
     }
+    if (val === "keep" && hasShots(it)) return STR.keepShots;
     return STR.choices[val] || val;
   }
   function choiceList(it) {
@@ -433,7 +439,7 @@ summary { cursor: pointer; min-height: 32px; padding: 4px 0; }
       if (it.effect) out.push(it.effect);
     } else if (it.effect && typeof it.effect === "object") {
       Object.keys(it.effect).forEach(function (k) {
-        out.push((STR.choices[k] || k) + "：" + it.effect[k]);
+        out.push(choiceLabel(it, k) + "：" + it.effect[k]);
       });
     }
     return out;
@@ -479,10 +485,12 @@ summary { cursor: pointer; min-height: 32px; padding: 4px 0; }
   }
 
   // ===== 6b. 截圖比較 =====
-  // 整頁長圖不縮小，只顯示上半部。長圖：高寬比超過 LONG_RATIO，或寬度達 WIDE_SOURCE 且高大於寬
+  // 整頁長圖不縮小。長圖：高寬比超過 LONG_RATIO，或寬度達 WIDE_SOURCE 且高大於寬。
+  // 長圖的顯示高度超過上限的 CLIP_RATIO 倍才只顯示上半部，否則整張顯示
   var LONG_RATIO = 2.5;
   var WIDE_SOURCE = 900;  // 原始寬度（px）
   var SHOT_HEIGHT = 420;  // 卡片內圖片高度上限（px），與樣式一致
+  var CLIP_RATIO = 1.15;
   var wideQuery = window.matchMedia("(min-width: 700px)");
   var shotRoots = [];
   function setWide(root) {
@@ -502,6 +510,23 @@ summary { cursor: pointer; min-height: 32px; padding: 4px 0; }
       en.target.rpLoad();
     });
   }, { rootMargin: "800px" }) : null;
+
+  // 依長圖目前的顯示高度決定是否裁切；高度 0 代表卡片收合中，維持原狀
+  function fitShot(im) {
+    var box = im.closest(".rp-ver"), height = im.offsetHeight;
+    if (!box || !box.hasAttribute("data-long") || !height) return;
+    var clipped = height > SHOT_HEIGHT * CLIP_RATIO;
+    if (clipped) box.setAttribute("data-clipped", "");
+    else box.removeAttribute("data-clipped");
+    box.querySelector(".rp-clipped").hidden = !clipped;
+  }
+  // 視窗寬度、版面斷點、卡片展開都會改變圖的尺寸；不支援 ResizeObserver 時只跟著視窗調整
+  var sizeObserver = window.ResizeObserver ? new ResizeObserver(function (entries) {
+    entries.forEach(function (en) { fitShot(en.target); });
+  }) : null;
+  if (!sizeObserver) window.addEventListener("resize", function () {
+    Array.prototype.forEach.call(document.querySelectorAll(".rp-ver[data-long] img"), fitShot);
+  });
 
   function hasShots(it) { return !!(it.shots && it.shots.length); }
   // 一組截圖的版本：原版、新版或各選項；choice 為對應的選項值，沒有對應時為 ""
@@ -537,7 +562,8 @@ summary { cursor: pointer; min-height: 32px; padding: 4px 0; }
       if (h <= SHOT_HEIGHT || !(h > w * LONG_RATIO || (w >= WIDE_SOURCE && h > w))) return;
       // 原始寬度小的長圖是手機畫面，不拉滿卡片寬度
       box.setAttribute("data-long", w < WIDE_SOURCE ? "phone" : "page");
-      hint.hidden = false;
+      fitShot(im);
+      if (sizeObserver) sizeObserver.observe(im);
     });
     im.addEventListener("error", function () {
       frame.replaceChild(el("div", { class: "rp-broken", text: STR.shotFail(shot.label, v.name) }), im);
