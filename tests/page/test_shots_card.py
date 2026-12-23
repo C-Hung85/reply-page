@@ -89,7 +89,7 @@ def test_two_versions_side_by_side_on_desktop(browser_page, make):
     assert ver(p, "p-1", "before").locator("img").get_attribute("alt") == "手機：原版"
     assert not shot(p, "p-1").locator("button[data-show]").first.is_visible()
     assert shot(p, "p-1").locator("button[data-choice]").count() == 0  # approve 沒有列內按鈕
-    assert not shot(p, "p-1").locator('button[data-action="zoom"]').is_visible()
+    assert shot(p, "p-1").locator('button[data-action="zoom"]').is_visible()
 
 
 def test_three_plus_versions_stack_on_desktop(browser_page, make):

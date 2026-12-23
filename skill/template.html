@@ -117,6 +117,34 @@ summary { cursor: pointer; min-height: 32px; padding: 4px 0; }
 .rp-shots[data-wide] .rp-switch { display: none; }
 .rp-shots:not([data-wide]) .rp-ver:not([data-current]) > * { visibility: hidden; }
 .rp-sr { position: absolute; width: 1px; height: 1px; overflow: hidden; clip: rect(0 0 0 0); white-space: nowrap; }
+.rp-shot > button[data-action="zoom"] { margin-top: 8px; }
+.rp-zoomable { cursor: zoom-in; }
+/* ----- 放大比較（對應腳本 6c）----- */
+#rp-viewer { position: fixed; top: 0; right: 0; bottom: 0; left: 0; width: 100%; height: 100%; max-width: 100%; max-height: 100%;
+  margin: 0; padding: 6px 8px 8px; border: 0; background: var(--bg); color: var(--fg); overflow: auto; }
+#rp-viewer[open] { display: flex; flex-direction: column; gap: 6px; }
+#rp-viewer [hidden] { display: none !important; }
+#rp-viewer button, #rp-viewer select { flex-shrink: 0; min-width: 44px; font-size: .9rem; }
+#rp-viewer button { padding: 4px 6px; }
+.rv-top, .rv-tools, .rv-group, .rv-switch, .rv-picks { display: flex; gap: 4px; flex-shrink: 0; }
+.rv-title { flex: 1; min-width: 0; align-self: center; font-weight: 700; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.rv-tools { flex-wrap: wrap; column-gap: 8px; }
+/* 版本多或名稱長時換行，最多兩列高，其餘上下捲動 */
+.rv-switch { flex-wrap: wrap; max-height: 100px; overflow-y: auto; padding: 4px; margin: -4px; }
+.rv-switch button { max-width: 9em; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.rv-picks select { flex: 1 1 0; width: 0; min-height: 44px; font: inherit; color: inherit; background: var(--card);
+  border: 1px solid var(--line); border-radius: 8px; padding: 0 6px; }
+#rp-viewer select:focus-visible, .rv-scroll:focus-visible { outline: 3px solid var(--accent); outline-offset: -3px; }
+.rv-panes { display: flex; gap: 6px; flex: 1 1 0; min-height: 200px; }
+.rv-panes[data-dir="stack"] { flex-direction: column; min-height: 260px; }
+.rv-pane { display: flex; flex-direction: column; flex: 1 1 0; min-width: 0; min-height: 0; }
+.rv-name { flex-shrink: 0; max-height: 3.2em; overflow: auto; font-size: .9rem; font-weight: 700; line-height: 1.6; word-break: break-word; overflow-wrap: anywhere; }
+.rv-scroll { position: relative; flex: 1 1 0; min-height: 0; overflow: hidden; border: 1px solid var(--line); border-radius: 6px; background: var(--card); }
+/* 圖用絕對定位鋪滿欄位：不依賴 flex 子元素的百分比高度 */
+.rv-scroll img { position: absolute; top: 0; left: 0; width: 100%; height: 100%; object-fit: scale-down; object-position: 50% 0; }
+.rv-panes[data-fit="actual"] .rv-scroll { overflow: auto; -webkit-overflow-scrolling: touch; overscroll-behavior: contain; }
+.rv-panes[data-fit="actual"] .rv-scroll img { position: static; display: block; margin: 0 auto; width: auto; height: auto; max-width: none; }
+.rv-scroll .rp-broken { padding: 8px; }
 </style>
 </head>
 <body>
@@ -228,6 +256,13 @@ summary { cursor: pointer; min-height: 32px; padding: 4px 0; }
     imageFail: "圖片無法顯示",
     clipped: "放大可看全圖",
     zoom: "放大比較",
+    viewerName: function (where, label) { return "放大比較：" + where + "，" + label; },
+    shotPos: function (label, n, total) { return total > 1 ? label + "（" + n + " / " + total + "）" : label; },
+    viewGroup: "顯示方式", viewPair: "並排", viewSingle: "單張",
+    dirGroup: "排列", dirSide: "左右", dirStack: "上下",
+    fitGroup: "大小", fitFit: "符合視窗", fitActual: "原始大小",
+    pickA: "第一張的版本", pickB: "第二張的版本",
+    prevShot: "上一個視角", nextShot: "下一個視角", close: "關閉",
     pick: function (s) { return "選「" + s + "」"; },
     choices: {
       approve: "核准", keep: "維持原文", none: "都不要", skip: "不需要",
@@ -488,7 +523,7 @@ summary { cursor: pointer; min-height: 32px; padding: 4px 0; }
       b.setAttribute("aria-pressed", b.getAttribute("data-show") === key ? "true" : "false");
     });
   }
-  function buildVersion(it, shot, v, column, loads) {
+  function buildVersion(it, shot, v, column, loads, zoomFrom) {
     var box = el("div", { class: "rp-ver", "data-ver": v.key });
     var parts = [el("strong", { class: "rp-ver-name", text: v.name })];
     var opt = (it.options || []).filter(function (o) { return "opt:" + o.id === v.choice; })[0];
@@ -507,6 +542,11 @@ summary { cursor: pointer; min-height: 32px; padding: 4px 0; }
       frame.replaceChild(el("div", { class: "rp-broken", text: STR.shotFail(shot.label, v.name) }), im);
     });
     loads.push(function () { im.src = v.src; });
+    // 點圖也能放大；鍵盤與讀屏使用放大按鈕
+    if (zoomFrom) {
+      im.className = "rp-zoomable";
+      im.addEventListener("click", function () { zoomFrom(v.key); });
+    }
     frame.appendChild(im);
     parts.push(frame, hint);
     if (v.choice) parts.push(choiceButton(it, v.choice, STR.pick(v.name)));
@@ -525,6 +565,10 @@ summary { cursor: pointer; min-height: 32px; padding: 4px 0; }
     var sw = el("div", { class: "rp-switch", role: "group", "aria-label": shot.label });
     var live = el("div", { class: "rp-sr", "aria-live": "polite" });
     var list = el("div", { class: "rp-versions" });
+    var zoom = el("button", { type: "button", "data-action": "zoom", text: STR.zoom });
+    var zoomFrom = canZoom ? function (key) { openViewer(it, index, key, zoom); } : null;
+    if (canZoom) zoom.addEventListener("click", function () { zoomFrom(currentKey(it, node)); });
+    else zoom.hidden = true;
     vers.forEach(function (v, i) {
       var b = el("button", { type: "button", "data-show": v.key, text: v.name });
       b.addEventListener("click", function () {
@@ -532,13 +576,12 @@ summary { cursor: pointer; min-height: 32px; padding: 4px 0; }
         live.textContent = v.name;
       });
       sw.appendChild(b);
-      list.appendChild(buildVersion(it, shot, v, i + 1, loads));
+      list.appendChild(buildVersion(it, shot, v, i + 1, loads, zoomFrom));
     });
     node.appendChild(sw);
     node.appendChild(live);
     node.appendChild(list);
-    // 放大層尚未實作，按鈕先不顯示
-    node.appendChild(el("button", { type: "button", "data-action": "zoom", text: STR.zoom, hidden: "" }));
+    node.appendChild(zoom);
     // 窄版預設顯示新版；choose 顯示第一個選項
     var first = vers.filter(function (v) { return v.key !== "before"; })[0];
     showVersion(node, first.key);
@@ -553,6 +596,259 @@ summary { cursor: pointer; min-height: 32px; padding: 4px 0; }
     if (shotObserver) shotObserver.observe(root);
     else root.rpLoad();
     return root;
+  }
+
+  // ===== 6c. 放大比較 =====
+  var canZoom = typeof document.createElement("dialog").showModal === "function";
+  var viewer = null;  // 放大層的元素，第一次開啟時建立
+  var view = null;    // 開啟中的狀態
+
+  function keyOf(v) { return v.key; }
+  function chosenOption(it) {
+    var r = replyOf(it.id);
+    return r && !isStale(it.id) && r.choice.indexOf("opt:") === 0 ? r.choice : "";
+  }
+  // 按放大按鈕時的版本：窄版是卡片上顯示中的版本；寬版是已選的方案，沒有就第一個方案（approve 是新版）
+  function currentKey(it, node) {
+    if (!wideQuery.matches) return node.querySelector(".rp-ver[data-current]").getAttribute("data-ver");
+    return chosenOption(it) || (it.type === "choose" ? "opt:" + it.options[0].id : "after");
+  }
+  // 並排的預設：原版和目前的方案；沒有原版時是前兩個版本
+  function defaultPair(it, keys, current) {
+    if (keys[0] !== "before" || keys.length < 2) return [keys[0], keys[1] || keys[0]];
+    var other = current !== "before" && keys.indexOf(current) >= 0 ? current : chosenOption(it);
+    return ["before", keys.indexOf(other) >= 0 ? other : keys[1]];
+  }
+  function nameOf(key) { return view.vers.filter(function (v) { return v.key === key; })[0].name; }
+  function announce(text) { viewer.live.textContent = text; }
+
+  function buildViewer() {
+    var v = viewer = {};
+    function button(attr, value, text, onClick) {
+      var attrs = { type: "button", text: text };
+      attrs[attr] = value;
+      var b = el("button", attrs);
+      b.addEventListener("click", onClick);
+      return b;
+    }
+    // 一組切換按鈕；按下的值寫進 view[prop]
+    function group(prop, label, options) {
+      return el("div", { class: "rv-group", role: "group", "aria-label": label }, options.map(function (o) {
+        return button(prop === "mode" ? "data-view" : "data-" + prop, o[0], o[1], function () {
+          view[prop] = o[0];
+          if (prop === "dir") view.dirPicked = true;
+          renderViewer();
+        });
+      }));
+    }
+    function picker(side, label) {
+      var s = el("select", { "data-pick": side ? "b" : "a", "aria-label": label });
+      s.addEventListener("change", function () {
+        var other = 1 - side, old = view.pair[side];
+        view.pair[side] = s.value;
+        // 兩邊不顯示同一個版本：另一邊換成剛被換掉的
+        if (view.pair[other] === s.value) view.pair[other] = old;
+        renderViewer();
+        announce(nameOf(s.value));
+      });
+      return s;
+    }
+    v.title = el("div", { class: "rv-title" });
+    v.prev = button("data-nav", "prev", "‹", function () { stepShot(-1); });
+    v.next = button("data-nav", "next", "›", function () { stepShot(1); });
+    v.prev.setAttribute("aria-label", STR.prevShot);
+    v.next.setAttribute("aria-label", STR.nextShot);
+    v.close = button("data-action", "close", STR.close, function () { v.node.close(); });
+    v.modes = group("mode", STR.viewGroup, [["pair", STR.viewPair], ["single", STR.viewSingle]]);
+    v.dirs = group("dir", STR.dirGroup, [["side", STR.dirSide], ["stack", STR.dirStack]]);
+    v.fits = group("fit", STR.fitGroup, [["fit", STR.fitFit], ["actual", STR.fitActual]]);
+    v.picks = [picker(0, STR.pickA), picker(1, STR.pickB)];
+    v.pickRow = el("div", { class: "rv-picks" }, v.picks);
+    v.switches = el("div", { class: "rv-switch", role: "group" });
+    v.panes = el("div", { class: "rv-panes" });
+    v.live = el("div", { class: "rp-sr", "aria-live": "polite" });
+    v.node = el("dialog", { id: "rp-viewer" }, [
+      el("div", { class: "rv-top" }, [v.title, v.prev, v.next, v.close]),
+      el("div", { class: "rv-tools" }, [v.modes, v.dirs, v.fits]),
+      v.pickRow, v.switches, v.panes, v.live
+    ]);
+    // Esc 與關閉按鈕都走原生的 close 事件，收尾只在這裡
+    v.node.addEventListener("close", closedViewer);
+    document.addEventListener("keydown", viewerKey);
+    document.body.appendChild(v.node);
+  }
+
+  function openViewer(it, shotIndex, versionKey, opener) {
+    if (!viewer) buildViewer();
+    if (view || viewer.node.open) return;
+    view = {
+      it: it, opener: opener, mode: wideQuery.matches ? "pair" : "single", fit: "fit",
+      dir: "", dirPicked: false, pair: null, one: versionKey, pos: { x: 0, y: 0 }
+    };
+    // 底下的頁面固定在原位（舊版行動 Safari 只設 overflow: hidden 仍可捲動）
+    view.scrollY = window.pageYOffset;
+    var s = document.body.style;
+    s.position = "fixed";
+    s.top = -view.scrollY + "px";
+    s.left = s.right = "0";
+    viewer.live.textContent = "";
+    viewer.node.showModal();
+    setShot(shotIndex);
+    viewer.close.focus();
+  }
+  function closedViewer() {
+    var last = view;
+    if (!last) return;
+    view = null;
+    viewer.panes.textContent = "";
+    var s = document.body.style;
+    s.position = s.top = s.left = s.right = "";
+    window.scrollTo(0, last.scrollY);
+    last.opener.focus({ preventScroll: true });
+    window.scrollTo(0, last.scrollY);  // 不支援 preventScroll 的瀏覽器
+  }
+
+  function setShot(index) {
+    var it = view.it, shot = it.shots[index], total = it.shots.length;
+    view.index = index;
+    view.vers = versionsOf(it, shot);
+    var keys = view.vers.map(keyOf), p = view.pair;
+    if (keys.indexOf(view.one) < 0) view.one = keys[keys[0] === "before" && keys.length > 1 ? 1 : 0];
+    if (!p || keys.indexOf(p[0]) < 0 || keys.indexOf(p[1]) < 0) view.pair = defaultPair(it, keys, view.one);
+    if (keys.length < 2) view.mode = "single";
+    if (!view.dirPicked) view.dir = wideQuery.matches && shot.layout !== "stack" ? "side" : "stack";
+    viewer.title.textContent = STR.shotPos(shot.label, index + 1, total);
+    viewer.node.setAttribute("aria-label", STR.viewerName(it.where, viewer.title.textContent));
+    viewer.prev.hidden = viewer.next.hidden = total < 2;
+    viewer.picks.forEach(function (sel) {
+      sel.textContent = "";
+      view.vers.forEach(function (v) { sel.appendChild(el("option", { value: v.key, text: v.name })); });
+    });
+    viewer.switches.textContent = "";
+    viewer.switches.setAttribute("aria-label", shot.label);
+    view.vers.forEach(function (v) {
+      var b = el("button", { type: "button", "data-show": v.key, text: v.name });
+      b.addEventListener("click", function () {
+        view.one = v.key;
+        renderViewer();
+        announce(v.name);
+      });
+      viewer.switches.appendChild(b);
+    });
+    viewer.panes.textContent = "";
+    view.pos = { x: 0, y: 0 };
+    renderViewer();
+  }
+  function stepShot(d) {
+    var n = view.it.shots.length;
+    setShot((view.index + d + n) % n);
+    announce(viewer.title.textContent);
+  }
+  // 左右鍵：單張時換版本；並排時換第二張（跳過第一張正在顯示的版本）
+  function stepVersion(d) {
+    var keys = view.vers.map(keyOf), n = keys.length;
+    var cur = view.mode === "single" ? view.one : view.pair[1];
+    var i = keys.indexOf(cur);
+    do { i = (i + d + n) % n; } while (view.mode === "pair" && keys[i] === view.pair[0]);
+    if (keys[i] === cur) return;
+    if (view.mode === "single") view.one = keys[i];
+    else view.pair[1] = keys[i];
+    renderViewer();
+    announce(nameOf(keys[i]));
+  }
+
+  function posOf(box) { return { x: box.scrollLeft, y: box.scrollTop }; }
+  // 由程式設定捲動位置；rpEcho 讓隨後的 scroll 事件不再回傳給另一欄
+  function placeScroll(box) {
+    box.scrollLeft = view.pos.x;
+    box.scrollTop = view.pos.y;
+    box.rpEcho = posOf(box);
+  }
+  function buildPane(shot, v) {
+    var actual = view.fit === "actual";
+    var box = el("div", { class: "rv-scroll" });
+    // 原始大小時可聚焦，鍵盤才能捲動
+    if (actual) {
+      box.setAttribute("tabindex", "0");
+      box.setAttribute("role", "group");
+      box.setAttribute("aria-label", v.name);
+    }
+    var im = el("img", { alt: STR.shotAlt(shot.label, v.name) });
+    box.rpActual = actual;
+    box.rpLoading = true;  // 載入前沒有可捲的範圍，這段時間的捲動位置不採用
+    im.addEventListener("load", function () {
+      if (!view || !viewer.panes.contains(box)) return;
+      box.rpLoading = false;
+      if (!actual) return;
+      placeScroll(box);
+      // 單張時以實際（收斂到圖片範圍內）的位置為準；並排時較矮的一欄不改共用位置
+      if (view.mode === "single") view.pos = posOf(box);
+    });
+    im.addEventListener("error", function () {
+      box.replaceChild(el("div", { class: "rp-broken", text: STR.shotFail(shot.label, v.name) }), im);
+    });
+    box.addEventListener("scroll", function () {
+      var echo = box.rpEcho;
+      box.rpEcho = null;
+      if (!view || !actual || box.rpLoading) return;
+      var now = posOf(box);
+      if (echo && echo.x === now.x && echo.y === now.y) return;
+      view.pos = now;
+      Array.prototype.forEach.call(viewer.panes.querySelectorAll(".rv-scroll"), function (other) {
+        if (other !== box && !other.rpLoading) placeScroll(other);
+      });
+    });
+    im.src = v.src;
+    box.appendChild(im);
+    return el("div", { class: "rv-pane", "data-ver": v.key }, [el("div", { class: "rv-name", text: v.name }), box]);
+  }
+  function renderViewer() {
+    var shot = view.it.shots[view.index], single = view.mode === "single";
+    function press(parent, attr, value) {
+      Array.prototype.forEach.call(parent.querySelectorAll("button"), function (b) {
+        b.setAttribute("aria-pressed", b.getAttribute(attr) === value ? "true" : "false");
+      });
+    }
+    press(viewer.modes, "data-view", view.mode);
+    press(viewer.dirs, "data-dir", view.dir);
+    press(viewer.fits, "data-fit", view.fit);
+    press(viewer.switches, "data-show", view.one);
+    viewer.modes.hidden = view.vers.length < 2;
+    viewer.dirs.hidden = viewer.pickRow.hidden = single;
+    viewer.switches.hidden = !single;
+    viewer.picks.forEach(function (sel, i) { sel.value = view.pair[i]; });
+    // 單張原始大小：重建前記下目前位置（scroll 事件可能還沒送到）
+    var old = viewer.panes.querySelectorAll(".rv-scroll");
+    if (old.length === 1 && old[0].rpActual && !old[0].rpLoading) view.pos = posOf(old[0]);
+    var focused = Array.prototype.indexOf.call(old, document.activeElement);
+    viewer.panes.textContent = "";
+    viewer.panes.setAttribute("data-dir", view.dir);
+    viewer.panes.setAttribute("data-fit", view.fit);
+    (single ? [view.one] : view.pair).forEach(function (key) {
+      var v = view.vers.filter(function (x) { return x.key === key; })[0];
+      viewer.panes.appendChild(buildPane(shot, v));
+    });
+    // 欄位重建後焦點留在同一欄
+    if (focused >= 0) viewer.panes.querySelectorAll(".rv-scroll")[focused].focus();
+  }
+
+  function viewerKey(e) {
+    if (!view) return;
+    if (e.key === "Tab") {
+      // 原生的 modal dialog 仍可 Tab 到瀏覽器介面，這裡讓焦點只在放大層內循環
+      var list = Array.prototype.filter.call(viewer.node.querySelectorAll("button, select, [tabindex='0']"), function (n) {
+        return n.getClientRects().length > 0;
+      });
+      var i = list.indexOf(document.activeElement);
+      i = e.shiftKey ? (i <= 0 ? list.length - 1 : i - 1) : (i + 1) % list.length;
+      e.preventDefault();
+      list[i].focus();
+      return;
+    }
+    if (e.altKey || e.ctrlKey || e.metaKey || e.target.tagName === "SELECT") return;
+    if (e.key !== "ArrowLeft" && e.key !== "ArrowRight") return;
+    e.preventDefault();
+    stepVersion(e.key === "ArrowLeft" ? -1 : 1);
   }
 
   function buildCard(it) {
