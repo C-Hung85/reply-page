@@ -6,6 +6,7 @@ import argparse
 import json
 import math
 import os
+import re
 import shutil
 import sys
 import tempfile
@@ -94,7 +95,7 @@ def _url_allowed(url: str) -> bool:
         parts = urlsplit(url)
         if parts.scheme == "file":
             # 主機名稱或路徑裡的 // 會變成網路芳鄰路徑；瀏覽器消去 . 與 .. 後 // 可能移到開頭，所以整條路徑都不准
-            path = unquote(parts.path)
+            path = unquote(parts.path, errors="strict")   # 不是 UTF-8 的百分比編碼丟 ValueError
             # 少於三個斜線時，瀏覽器把第一段當主機名稱，urlsplit 卻不會
             return url.lower().startswith("file:///") and not parts.netloc and "//" not in path and "\\" not in path and not _has_control(path)
         parts.port  # 連接埠不是數字時丟 ValueError
@@ -108,6 +109,29 @@ def _check_url(url: str, where: str, errors: list[str]) -> None:
     if not _url_allowed(url):
         errors.append(f"{where}：只接受本機網址（localhost、127.0.0.1、[::1]、file://；"
                       f"file 網址要寫成 file:///路徑，不可帶主機名稱，路徑不可含 //）：{url}")
+
+
+def _names_folder(url: str) -> bool:
+    """file 網址指向資料夾（瀏覽器會列出含本機路徑的目錄清單）。url 必須已通過 _url_allowed。"""
+    parts = urlsplit(url)
+    if parts.scheme != "file":
+        return False
+    path = unquote(parts.path)
+    # /C:/x 與舊寫法 /C|/x 是磁碟路徑
+    drive = re.match(r"/([A-Za-z])[:|](.*)", path, re.S)
+    if drive:
+        path = f"{drive[1]}:{drive[2] or '/'}"
+    return Path(path).is_dir()
+
+
+def _check_page(page) -> None:
+    """頁面與其中的框架目前的網址可以截圖。"""
+    if not _url_allowed(page.url):
+        raise _Fail(f"頁面轉到非本機網址：{page.url}")
+    for frame in page.frames:
+        # 不合規的 file 網址（例如路徑含 //）瀏覽器照樣列出目錄，也不可拿去查檔案系統
+        if frame.url.lower().startswith("file:") and (not _url_allowed(frame.url) or _names_folder(frame.url)):
+            raise _Fail(f"框架的 file 網址指向資料夾或寫法不合規，畫面可能含本機路徑：{frame.url}")
 
 
 def _is_int(value, minimum: int) -> bool:
@@ -184,7 +208,11 @@ def _load_shot(shot, index: int, sides: dict, all_sides: dict, errors: list[str]
         spec.setdefault("steps", [])
         spec.setdefault("scale", 2 if spec["viewport"][0] < 600 else 1)
         spec["url"] = base + spec["path"]
-        _check_url(spec["url"], where, errors)
+        if not _url_allowed(spec["url"]):
+            _check_url(spec["url"], where, errors)
+        elif _names_folder(spec["url"]):
+            errors.append(f"{where}：file 網址指向資料夾，截到的會是含本機路徑的目錄清單；"
+                          f"sides 填資料夾時，path 要指到檔案（例如 /index.html）：{spec['url']}")
         resolved[side] = spec
     return {"name": name, "sides": resolved}
 
@@ -309,13 +337,9 @@ def _capture(page, spec: dict, stage: list[str]) -> bytes:
     settle = {"selector": selector, "scoped": bool(selector) or spec["full_page"]}
     clocked = "clock_ms" in spec
 
-    def check_url() -> None:
-        if not _url_allowed(page.url):
-            raise _Fail(f"頁面轉到非本機網址：{page.url}")
-
     stage[0] = "開頁"
     page.goto(spec["url"])
-    check_url()
+    _check_page(page)
     if "wait_for" in spec:
         stage[0] = f"wait_for（{spec['wait_for']}）"
         page.locator(spec["wait_for"]).first.wait_for()
@@ -341,7 +365,7 @@ def _capture(page, spec: dict, stage: list[str]) -> bytes:
     _run_in_page(page, _SETTLE, settle, rerun_after_navigation=True)
 
     stage[0] = "截圖"
-    check_url()
+    _check_page(page)
     options = {"type": "webp", "quality": QUALITY, "animations": "disabled"}
     if selector:
         element = page.locator(selector)
@@ -391,6 +415,8 @@ def _shoot_one(browser, job: dict, spec: dict) -> tuple[bytes, list[str]]:
         elif job["now"]:
             page.clock.set_fixed_time(job["now"])
         image = _capture(page, spec, stage)
+        # 截圖期間換頁的話，這張圖不能留
+        _check_page(page)
     except Exception as e:
         # 4xx／5xx 常讓後續步驟跟著失敗，以 HTTP 狀態為原因
         raise _Fail(bad[0] if bad else f"{stage[0]}失敗：{_first_line(e)}")

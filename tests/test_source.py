@@ -672,3 +672,43 @@ def test_cli(repo, page, capsys):
 
     with pytest.raises(SystemExit):
         source.main(["check", *args])
+
+
+# ---- 修改檔的換行在 checkout 時被轉成 CRLF ----
+
+def to_crlf(path):
+    path.write_bytes(path.read_bytes().replace(b"\n", b"\r\n"))
+
+
+def test_crlf_converted_patch_is_reported_and_refused(repo, page, capsys):
+    prepare(repo, page, {"a-1": {"after": patch_line(repo, 3)}}, {"a-1": APPROVED})
+    patch = page / "proposals/r1/a-1.after.patch"
+    to_crlf(patch)
+    converted, before, items = patch.read_bytes(), state(repo), (page / "items.json").read_bytes()
+
+    assert results(page, repo) == [("a-1", "after", "patch-crlf")]
+    assert source.main(["check", str(page), "--round", "1", "--repo", str(repo)]) == 1
+    out = capsys.readouterr().out
+    assert "換行被轉成 CRLF" in out and "*.patch -text" in out and "git checkout" in out
+    for command in (lambda: source.apply(page, 1, repo), lambda: source.stamp(page, repo)):
+        with pytest.raises(source.SourceError) as e:
+            command()
+        assert "換行被轉成 CRLF" in str(e.value) and "*.patch -text" in str(e.value)
+    assert (patch.read_bytes(), state(repo), (page / "items.json").read_bytes()) == (converted, before, items)
+
+
+def test_crlf_converted_patch_recovery(repo, page, tmp_path):
+    """記錄 repo 在 autocrlf 下取出修改檔會被轉換；照提示的做法可以復原。"""
+    prepare(repo, page, {"a-1": {"after": patch_line(repo, 3)}}, {"a-1": APPROVED})
+    git(page, "init", "-q")
+    git(page, "config", "core.autocrlf", "true")
+    rel = "proposals/r1/a-1.after.patch"
+    git(page, "-c", "user.name=t", "-c", "user.email=t@example.invalid", "add", rel)
+    (page / rel).unlink()
+    git(page, "checkout", "--", rel)
+    assert results(page, repo) == [("a-1", "after", "patch-crlf")]
+
+    (page / ".gitattributes").write_bytes(b"*.patch -text\n")
+    (page / rel).unlink()
+    git(page, "checkout", "--", rel)
+    assert results(page, repo) == [("a-1", "after", "ok")]

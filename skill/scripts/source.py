@@ -17,10 +17,11 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).parent))
 
-from rp_items import file_sha256, load_items, local_path_inside  # noqa: E402
+from rp_items import CRLF_HINT, crlf_converted, file_sha256, load_items, local_path_inside  # noqa: E402
 from rp_replies import ReplyError, load_snapshot  # noqa: E402
 
-RESULT_LABEL = {"ok": "通過", "patch-changed": "修改檔變了", "source-changed": "原始碼變了"}
+RESULT_LABEL = {"ok": "通過", "patch-changed": "修改檔變了", "patch-crlf": "修改檔的換行被轉成 CRLF",
+                "source-changed": "原始碼變了"}
 # 不讓使用者的 git 設定改寫或拒收修改檔內容
 _APPLY = ["apply", "--whitespace=nowarn"]
 _BACKUP_PREFIX = "reply-page-backup-"
@@ -176,6 +177,9 @@ def stamp(page_dir: Path, repo: Path) -> list[str]:
             patch = _patch_file(entry, page_dir, iid)
             if not patch.is_file():
                 raise SourceError(f"{iid}：修改檔不存在：{entry['patch']}")
+            # 轉換過的檔案不可重蓋指紋
+            if crlf_converted(patch, entry.get("patch_hash")):
+                raise SourceError(f"{iid}：修改檔的換行被轉成 CRLF：{entry['patch']}；{CRLF_HINT}")
             try:
                 paths = patch_paths(patch, top)
             except SourceError as e:
@@ -243,8 +247,10 @@ def check(page_dir: Path, round_: int, repo: Path) -> list[Check]:
             out.append(Check(iid, variant, None, "ok"))
             continue
         patch = _patch_file(entry, page_dir, iid)
-        if not patch.is_file() or file_sha256(patch) != entry.get("patch_hash"):
+        if not patch.is_file():
             result = "patch-changed"
+        elif file_sha256(patch) != entry.get("patch_hash"):
+            result = "patch-crlf" if crlf_converted(patch, entry.get("patch_hash")) else "patch-changed"
         else:
             try:
                 paths = patch_paths(patch, top)
@@ -371,7 +377,8 @@ def apply(page_dir: Path, round_: int, repo: Path, only: list[str] = ()) -> list
         checks = [c for c in checks if c.item in only]
     bad = [f"{c.item}（{RESULT_LABEL[c.result]}）" for c in checks if c.result != "ok"]
     if bad:
-        raise SourceError(f"核對沒有通過，沒有套用任何修改：{'、'.join(bad)}")
+        hint = f"\n{CRLF_HINT}" if any(c.result == "patch-crlf" for c in checks) else ""
+        raise SourceError(f"核對沒有通過，沒有套用任何修改：{'、'.join(bad)}{hint}")
 
     patches = []
     for c in checks:
@@ -438,6 +445,8 @@ def main(argv=None) -> int:
                 print(f"{c.item}\t{c.variant}\t{RESULT_LABEL[c.result]}")
             if not checks:
                 print("沒有需要核對的項目")
+            if any(c.result == "patch-crlf" for c in checks):
+                print(CRLF_HINT)
             return 0 if all(c.result == "ok" for c in checks) else 1
         else:
             ids = apply(a.page_dir, a.round, a.repo, a.only)

@@ -98,7 +98,7 @@ decisions-r<n>.md/.json  merge 產生的決定紀錄
 
 ### 1. 準備版本與修改檔
 
-要附截圖的專案必須是 git repo。修改檔一律以 `git diff --binary --no-renames --output=<檔案>` 產生。原版和新版各用一個暫時的 git worktree（放在專案資料夾外），各跑一個本機 server（不同 port；純靜態頁面可直接用 `file:///`）。兩個 worktree 從同一個版本建立。worktree 不含未 commit 的修改，要算進原版的先照專案慣例 commit，否則之後會核對出「原始碼變了」。需要相依套件或建置的專案，兩個 worktree 各自裝好；不會自動重載的，每次改完重新建置再截圖。
+要附截圖的專案必須是 git repo。修改檔一律以 `git diff --binary --no-renames --output=<檔案>` 產生。原版和新版各用一個暫時的 git worktree（放在專案資料夾外），各跑一個本機 server（不同 port；純靜態頁面可不開 server，改用 `file:///`，寫法見「截圖」）。兩個 worktree 從同一個版本建立。worktree 不含未 commit 的修改，要算進原版的先照專案慣例 commit，否則之後會核對出「原始碼變了」。需要相依套件或建置的專案，兩個 worktree 各自裝好；不會自動重載的，每次改完重新建置再截圖。
 
 ```bash
 git -C <專案> worktree add --detach <暫存>/before HEAD
@@ -116,7 +116,7 @@ git -C <暫存>/after reset -q
 - 含改名紀錄（沒加 `--no-renames`）或動到符號連結的修改檔會被拒絕。
 - `choose` 的修改檔名是 `<項目 id>.<選項 id>.patch`，選項 id 用英數字、`.`、`_`、`-`。多個方案各開一個 worktree 和 port，才能一次截完；沒有任何修改的方案（維持現狀）不做修改檔。
 - 只停止自己啟動的 server；`stamp` 完成、不再重截後，`git -C <專案> worktree remove` 清掉自己建的 worktree。
-- 存紀錄的 repo 在 Windows 可能把換行轉掉，修改檔的指紋就對不上：在頁面資料夾放 `.gitattributes`，內容一行 `*.patch -text`。
+- 存紀錄的 repo 在 Windows 可能把換行轉成 CRLF，修改檔的指紋就對不上：一開始就在頁面資料夾放 `.gitattributes`，內容一行 `*.patch -text`。已經轉掉時，`build`／`check` 會說「換行被轉成 CRLF」：加上那一行、刪除該修改檔、用 `git checkout -- <修改檔>` 重新取出。不要為此重跑 `stamp`（會被拒絕）。
 
 ### 2. 截圖
 
@@ -141,6 +141,7 @@ uv run --no-project --with playwright python -I <skill>/scripts/shoot.py <頁面
 
 - `sides` 的名稱：`approve` 用 `before`、`after`；`choose` 用 `before` 與各選項 id。網址是 `sides` 的值直接接上 `path`。
 - 只接受 `localhost`、`127.0.0.1`、`[::1]` 與 `file://`。`file` 網址要以 `file:///` 開頭，路徑裡不可有 `//`。
+- 用 `file:///` 時，`sides` 填 worktree 的資料夾（例如 `file:///<暫存>/after`），`path` 指到檔案（例如 `/index.html`）。指向資料夾的網址會被拒絕：瀏覽器列出的目錄清單含本機路徑與使用者名稱。
 - `out` 必須還不存在；重截前先移走舊資料夾（只限還沒發出的圖）。任何一張失敗（HTTP 400 以上、等超過 10 秒、選擇器不對）就整批不產生；超過 16383 px 時降低 `scale` 或改用 `selector`。
 - 每張必填 `name`、`path`、`viewport`（`[寬, 高]`）。
 - 每張選填：`selector`（要剛好對到 1 個元素）或 `full_page`（二擇一）、`wait_for`（選擇器）、`steps`（依序執行，每個是 `{"click": 選擇器}` 或 `{"wait": 毫秒}`）、`eval`（截圖前執行的 JS，可回傳 promise）、`clock_ms`（用假時鐘推進到步驟做完後的第幾毫秒，給 `requestAnimationFrame` 動畫）、`scale`、`overrides`（`{side: {path／selector…}}`，兩版不同時用）。整份工作檔選填：`now`、`locale`、`timezone`、`color_scheme`。
@@ -182,7 +183,8 @@ uv run --no-project python -I <skill>/scripts/source.py apply <頁面資料夾> 
 ```
 
 - 只處理狀態 `approved`、`chosen` 的項目，套用的是被選中的版本；`approved_with_note` 不套用（改完出下一輪）。
-- `check` 有「原始碼變了」「修改檔變了」就不套用該項，重做修改檔與截圖、列入下一輪。
+- `check` 有「原始碼變了」「修改檔變了」就不套用該項，重做修改檔與截圖、列入下一輪。「換行被轉成 CRLF」照上面復原後再 `check`。
+- 不加 `--only` 時，只要一項沒通過，`apply` 就整批不套用。其他通過的項目要套，用一次 `--only` 列出全部通過的 id（沒通過的項目若動到相同檔案，下一輪要以套用後的原始碼重做）。
 - **要套用的項目在同一次 `apply` 全部套完。** 用 `--only` 分批時，第一批套完後，動到相同檔案的其他核准項目會變成「原始碼變了」，只能出新的一輪。
 - `apply` 全有或全無：衝突時什麼都不寫，列出衝突項目。合併修改後列入下一輪，或問使用者要先套哪些。
 - 只核對修改檔會動到的檔案。套用完用同一批工作檔重截新版並看圖，和核准的畫面明顯不同就列入下一輪：
@@ -194,8 +196,12 @@ uv run --no-project python -I <skill>/scripts/source.py apply <頁面資料夾> 
 **「發現之前套用留下的備份」**：上一次 `apply` 中途被中斷（或備份刪不掉）。訊息列出的資料夾在 repo 的 git dir 裡。
 
 1. 先用 `git -C <專案> status` 與 `git diff` 看目前狀況。不要直接 `git checkout`／`reset`，會丟掉原本未 commit 的內容。
-2. 修改已經完整套用（例如只是備份刪不掉）就保留現狀。否則照資料夾裡 `manifest.json` 的 `files` 還原：路徑（相對 repo 最上層）的值有 `copy`，就把資料夾內那個副本蓋回該路徑；值是 `null` 代表套用前不存在，刪掉它。資料夾裡沒有完整的 `manifest.json`，表示還沒開始套用。
-3. 確認後刪除備份資料夾，再跑 `apply`，並告訴使用者發生過什麼。
+2. 修改已經完整套用（例如只是備份刪不掉）就保留現狀，做第 3 步的「保留」。否則照資料夾裡 `manifest.json` 的 `files` 還原：路徑（相對 repo 最上層）的值有 `copy`，就把資料夾內那個副本蓋回該路徑；值是 `null` 代表套用前不存在，刪掉它。資料夾裡沒有完整的 `manifest.json`，表示還沒開始套用。
+3. 刪除備份資料夾，並告訴使用者發生過什麼。接下來看上一步的結果：
+   - **保留**（已完整套用）：不要對這些項目再跑 `apply`，直接做重截比對。它們在 `check` 裡會顯示「原始碼變了」，是因為已經套過，不列入下一輪。
+   - **已還原**：重新跑 `apply`。
+
+   保留時若還有核准但沒套用的項目（例如分批套用）：動到的檔案和已套用項目不同的，用 `--only` 套；`check` 顯示「原始碼變了」的，列入下一輪。
 
 ## Artifact 發布與讀回
 

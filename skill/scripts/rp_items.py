@@ -59,6 +59,16 @@ def file_sha256(path: Path) -> str:
     return hashlib.sha256(path.read_bytes()).hexdigest()
 
 
+CRLF_HINT = ("在頁面資料夾的 .gitattributes 加一行 *.patch -text，刪除該修改檔後用 git checkout -- <修改檔> 重新取出")
+
+
+def crlf_converted(path: Path, patch_hash) -> bool:
+    """檔案與 patch_hash 的差別只在換行被轉成 CRLF。只用來說明原因，不代表可以接受。"""
+    raw = path.read_bytes()
+    unix = raw.replace(b"\r\n", b"\n")
+    return unix != raw and hashlib.sha256(unix).hexdigest() == patch_hash
+
+
 def shot_images(shot: dict) -> list[tuple[str, str]]:
     """一組截圖的 (版本鍵, 路徑)；版本鍵為 before、after 或 opt:<選項 id>。"""
     pairs = [(k, shot[k]) for k in ("before", "after") if k in shot]
@@ -232,7 +242,10 @@ def _check_source(entry, where: str, base_dir: Path) -> list[str]:
     elif not (base_dir / patch).is_file():
         errors.append(f"{where} 的修改檔不存在：{patch}")
     elif not errors and file_sha256(base_dir / patch) != entry["patch_hash"]:
-        errors.append(f"{where} 的修改檔內容與 patch_hash 不符：{patch}；請先執行 source.py stamp")
+        if crlf_converted(base_dir / patch, entry["patch_hash"]):
+            errors.append(f"{where} 的修改檔換行被轉成 CRLF（內容沒有改）：{patch}；{CRLF_HINT}")
+        else:
+            errors.append(f"{where} 的修改檔內容與 patch_hash 不符：{patch}；請先執行 source.py stamp")
     return errors
 
 

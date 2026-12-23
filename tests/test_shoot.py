@@ -551,3 +551,79 @@ def test_no_browser_message():
         shoot._launch(_NoBrowser())
     assert "Edge" in e.value.errors[0] and "Chrome" in e.value.errors[0]
     assert "msedge 不在" in e.value.errors[0] and "chrome 不在" in e.value.errors[0]
+
+
+# ---- file: 網址指向資料夾：瀏覽器會列出含本機路徑的目錄清單 ----
+
+def folder_site(tmp_path) -> Path:
+    root = tmp_path / "網 站"
+    (root / "sub").mkdir(parents=True)
+    (root / "index.html").write_text("<!doctype html><p>ok</p>", encoding="utf-8")
+    return root
+
+
+@pytest.mark.parametrize("suffix,path", [
+    ("", "/"), ("/", ""), ("", ""), ("", "/sub"), ("", "/sub/"), ("", "/?v=1"), ("", "/sub#top"),
+    ("", "?/index.html"), ("", "#/index.html"), ("", "/sub/.."), ("", "/%73ub"), ("", "/%2e"),
+])
+def test_file_folder_rejected(tmp_path, suffix, path):
+    side = folder_site(tmp_path).as_uri() + suffix
+    message = errors_of(tmp_path, [shot(path=path)], sides={"after": side})
+    assert "a（after）：file 網址指向資料夾" in message and "/index.html" in message
+    assert "file 網址指向資料夾" in errors_of(
+        tmp_path, [shot(path=path)], sides={"after": "http://localhost"}, load_kwargs={"sides": {"after": side}})
+
+
+def test_file_folder_with_encoded_drive_rejected(tmp_path):
+    side = folder_site(tmp_path).as_uri()
+    encoded = side[:8] + side[8:].replace(":", "%3A", 1)
+    assert "file 網址指向資料夾" in errors_of(tmp_path, [shot(path="")], sides={"after": encoded})
+
+
+def test_file_path_not_utf8_rejected(tmp_path):
+    side = folder_site(tmp_path).as_uri()
+    assert "只接受本機網址" in errors_of(tmp_path, [shot(path="/%B6.html")], sides={"after": side})
+
+
+@pytest.mark.parametrize("path", ["/index.html", "/index.html?v=1#a", "/%69ndex.html", "/missing.html"])
+def test_file_path_to_file_accepted(tmp_path, path):
+    """不存在的檔案留給開頁時回報。"""
+    side = folder_site(tmp_path).as_uri()
+    job = shoot.load_job(write_job(tmp_path, [shot(path=path)], sides={"after": side}))
+    assert job["shots"][0]["sides"]["after"]["url"] == side + path
+
+
+@pytest.mark.parametrize("html,extra", [
+    ('<script>location.replace("sub/")</script>', {"steps": [{"wait": 500}]}),
+    ('<a id="go" href="sub/">go</a>', {"steps": [{"click": "#go"}, {"wait": 500}]}),
+    ('<a id="go" href="sub">go</a>', {"eval": "document.getElementById('go').click()"}),
+    ('<iframe src="sub/"></iframe>', {}),
+    ('<iframe src="sub//"></iframe>', {}),
+    ('<iframe src=".//"></iframe>', {}),
+    ('<object data="sub/" type="text/html"></object>', {}),
+    ('<object data="sub//" type="text/html"></object>', {}),
+])
+def test_navigation_to_folder_saves_nothing(tmp_path, site, html, extra):
+    root = folder_site(tmp_path)
+    (root / "sub" / "secret-name.txt").write_text("x", encoding="utf-8")
+    (root / "go.html").write_text("<!doctype html>" + html, encoding="utf-8")
+    job = write_job(tmp_path, [shot(path="/go.html", **extra)], sides={"after": root.as_uri()})
+    with pytest.raises(shoot.ShootError) as e:
+        run(job)
+    assert "資料夾" in "\n".join(e.value.errors)
+    assert not (tmp_path / "shots" / "r1" / "x").exists()
+
+
+def test_iframe_to_local_file_captured(tmp_path, site):
+    root = folder_site(tmp_path)
+    (root / "go.html").write_text('<!doctype html><iframe src="index.html"></iframe>', encoding="utf-8")
+    result = run(write_job(tmp_path, [shot(path="/go.html")], sides={"after": root.as_uri()}))
+    assert [p.name for p in result.files] == ["a.after.webp"]
+
+
+def test_missing_file_reports_clearly(tmp_path, site):
+    side = folder_site(tmp_path).as_uri()
+    with pytest.raises(shoot.ShootError) as e:
+        run(write_job(tmp_path, [shot(path="/missing.html")], sides={"after": side}))
+    assert "a（after）：開頁失敗" in "\n".join(e.value.errors)
+    assert "ERR_FILE_NOT_FOUND" in "\n".join(e.value.errors)

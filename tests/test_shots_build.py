@@ -116,3 +116,17 @@ def test_cli_prints_size_and_delivery(shots_page):
     lines = ok.stdout.splitlines()
     assert lines[0].endswith("review.html")
     assert re.fullmatch(r"大小：\d+\.\d MiB；交付方式：Artifact 或本機檔案", lines[1])
+
+
+@pytest.mark.parametrize("change,expected,absent", [
+    (lambda b: b.replace(b"\n", b"\r\n"), "換行被轉成 CRLF", "source.py stamp"),
+    (lambda b: b.replace(b"\n", b"\r\n") + b"more\r\n", "修改檔內容與 patch_hash 不符", "CRLF"),
+])
+def test_changed_patch_message(shots_page, change, expected, absent):
+    patch = shots_page / "proposals" / "r1" / "a-1.patch"
+    patch.write_bytes(change(patch.read_bytes()))
+    with pytest.raises(BuildError) as e:
+        build_page(shots_page)
+    text = "\n".join(e.value.errors)
+    assert expected in text and absent not in text
+    assert not (shots_page / "review.html").exists()
