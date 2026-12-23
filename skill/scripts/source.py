@@ -1,0 +1,322 @@
+"""修改檔的指紋計算（stamp）、核對（check）與套用（apply）。只用標準函式庫並呼叫 git。
+
+stamp 寫 items.json；apply 寫 --repo 所在的 git 工作目錄。
+"""
+import argparse
+import hashlib
+import json
+import os
+import subprocess
+import sys
+from dataclasses import dataclass
+from pathlib import Path
+
+sys.path.insert(0, str(Path(__file__).parent))
+
+from rp_items import file_sha256, load_items, local_path_inside  # noqa: E402
+from rp_replies import ReplyError, load_snapshot  # noqa: E402
+
+RESULT_LABEL = {"ok": "通過", "patch-changed": "修改檔變了", "source-changed": "原始碼變了"}
+# 不讓使用者的 git 設定改寫或拒收修改檔內容
+_APPLY = ["apply", "--whitespace=nowarn"]
+
+
+class SourceError(Exception):
+    """無法完成 stamp、check 或 apply。"""
+
+
+@dataclass
+class Check:
+    item: str
+    variant: str
+    patch: Path | None   # 沒有修改的選項為 None
+    result: str
+
+
+def _run(cwd: Path, args: list[str], data: bytes | None = None) -> subprocess.CompletedProcess:
+    cmd = ["git", "-C", str(cwd), "--literal-pathspecs", *args]
+    try:
+        return subprocess.run(cmd, input=data if data is not None else b"", capture_output=True)
+    except FileNotFoundError:
+        raise SourceError("找不到 git（PATH 上沒有）")
+
+
+def _text(raw: bytes) -> str:
+    return raw.decode("utf-8", errors="surrogateescape")
+
+
+def _git(cwd: Path, *args: str) -> str:
+    r = _run(cwd, list(args))
+    if r.returncode:
+        raise SourceError(f"git {args[0]} 失敗：{_text(r.stderr).strip()}")
+    return _text(r.stdout)
+
+
+def _toplevel(repo: Path) -> Path:
+    r = _run(Path(repo), ["rev-parse", "--show-toplevel"])
+    if r.returncode:
+        raise SourceError(f"{repo} 不是 git repo：{_text(r.stderr).strip()}")
+    return Path(_text(r.stdout).rstrip("\r\n"))
+
+
+def patch_paths(patch: Path, repo: Path) -> list[str]:
+    """修改檔涉及的檔案（相對於 repo 最上層，含新增與刪除）。含改名或複製紀錄的修改檔拒收。"""
+    patch = Path(patch).resolve()
+    try:
+        content = patch.read_bytes()
+    except OSError as e:
+        raise SourceError(f"讀不到修改檔 {patch}：{e}")
+    if any(line.startswith((b"rename from ", b"copy from ")) for line in content.split(b"\n")):
+        raise SourceError(f"修改檔含改名或複製紀錄：{patch.name}；請用 git diff --binary --no-renames 重新產生")
+    out = _git(_toplevel(repo), *_APPLY, "--numstat", "-z", str(patch))
+    return [record.split("\t", 2)[2] for record in out.split("\0") if record]
+
+
+def base_hash(paths: list[str], repo: Path) -> str:
+    """這些檔案目前的路徑、權限模式與內容的 SHA-256。"""
+    top = _toplevel(repo)
+    paths = sorted(set(paths))
+    modes = {}
+    for record in _git(top, "ls-files", "-s", "-z", "--", *paths).split("\0"):
+        if record:
+            info, path = record.split("\t", 1)
+            modes[path] = info.split()[0]
+    lines = []
+    for path in paths:
+        if (top / path).is_file():
+            mode = modes.get(path, "untracked")
+            # --path 讓換行正規化與 commit 時相同
+            blob = _git(top, "hash-object", f"--path={path}", "--", path).strip()
+        else:
+            mode = blob = "absent"
+        lines.append(f"{path}\0{mode}\0{blob}\n")
+    return hashlib.sha256("".join(lines).encode("utf-8", errors="surrogateescape")).hexdigest()
+
+
+def _sources(item: dict) -> dict:
+    source = item["source"]
+    if not isinstance(source, dict) or not all(e is None or isinstance(e, dict) for e in source.values()):
+        raise SourceError(f"{item.get('id')}：source 必須是物件，每個版本是物件或 null")
+    return source
+
+
+def _patch_file(entry: dict, page_dir: Path, iid: str) -> Path:
+    rel = entry.get("patch")
+    if not isinstance(rel, str) or not local_path_inside(page_dir, rel):
+        raise SourceError(f"{iid}：patch 必須是頁面資料夾內的相對路徑：{rel!r}")
+    return page_dir / rel
+
+
+def stamp(page_dir: Path, repo: Path) -> list[str]:
+    """算出各修改檔的 patch_hash 與 base_hash 寫回 items.json，回傳有變動的項目 id。
+
+    任何一個修改檔有問題就整份不寫。
+    """
+    page_dir = Path(page_dir)
+    items_path = page_dir / "items.json"
+    try:
+        data = load_items(items_path)
+    except (OSError, ValueError, RecursionError) as e:
+        raise SourceError(f"無法讀取 {items_path}：{e}")
+    items = data.get("items") if isinstance(data, dict) else None
+    if not isinstance(items, list) or not all(isinstance(i, dict) for i in items):
+        raise SourceError(f"{items_path} 的 items 必須是物件清單")
+    top = _toplevel(repo)
+
+    changed = []
+    for item in items:
+        if "source" not in item:
+            continue
+        iid = item.get("id")
+        for entry in _sources(item).values():
+            if entry is None:
+                continue
+            patch = _patch_file(entry, page_dir, iid)
+            if not patch.is_file():
+                raise SourceError(f"{iid}：修改檔不存在：{entry['patch']}")
+            try:
+                paths = patch_paths(patch, top)
+            except SourceError as e:
+                raise SourceError(f"{iid}：{e}")
+            r = _run(top, [*_APPLY, "--check", str(patch.resolve())])
+            if r.returncode:
+                raise SourceError(f"{iid}：修改檔無法套用到目前的原始碼：{entry['patch']}\n{_text(r.stderr).strip()}")
+            hashes = {"patch_hash": file_sha256(patch), "base_hash": base_hash(paths, top)}
+            if any(entry.get(k) != v for k, v in hashes.items()):
+                entry.update(hashes)
+                if iid not in changed:
+                    changed.append(iid)
+
+    if changed:
+        tmp = items_path.with_name(items_path.name + ".tmp")
+        try:
+            tmp.write_bytes((json.dumps(data, ensure_ascii=False, indent=2) + "\n").encode("utf-8"))
+            os.replace(tmp, items_path)
+        finally:
+            if tmp.exists():
+                tmp.unlink()
+    return changed
+
+
+def _decisions(page_dir: Path, round_: int) -> dict:
+    path = page_dir / f"decisions-r{round_}.json"
+    try:
+        data = json.loads(path.read_text(encoding="utf-8"))
+        items = data["items"]
+        if data["round"] != round_ or not all(isinstance(d, dict) for d in items.values()):
+            raise ValueError("輪次或格式不符")
+    except (OSError, ValueError, KeyError, TypeError, AttributeError, RecursionError) as e:
+        raise SourceError(f"讀不到第 {round_} 輪的決定紀錄 {path.name}（請先執行 merge.py）：{e}")
+    return items
+
+
+def check(page_dir: Path, round_: int, repo: Path) -> list[Check]:
+    """核對核准與選定的版本：修改檔與它涉及的原始碼和該輪快照記錄的一致。"""
+    page_dir = Path(page_dir)
+    try:
+        snapshot = load_snapshot(page_dir, round_)
+    except ReplyError as e:
+        raise SourceError(str(e))
+    decisions = _decisions(page_dir, round_)
+    top = _toplevel(repo)
+
+    out = []
+    for item in snapshot.get("items", []):
+        if "source" not in item:
+            continue
+        iid = item["id"]
+        decision = decisions.get(iid, {})
+        status, choice = decision.get("status"), decision.get("choice")
+        if status == "approved":
+            variant = "after"
+        elif status == "chosen" and isinstance(choice, str):
+            variant = choice.removeprefix("opt:")
+        else:
+            continue
+        sources = _sources(item)
+        if variant not in sources:
+            raise SourceError(f"{iid}：快照的 source 沒有版本 {variant!r}")
+        entry = sources[variant]
+        if entry is None:
+            out.append(Check(iid, variant, None, "ok"))
+            continue
+        patch = _patch_file(entry, page_dir, iid)
+        if not patch.is_file() or file_sha256(patch) != entry.get("patch_hash"):
+            result = "patch-changed"
+        elif base_hash(patch_paths(patch, top), top) != entry.get("base_hash"):
+            result = "source-changed"
+        else:
+            result = "ok"
+        out.append(Check(iid, variant, patch, result))
+    return out
+
+
+def _read_files(top: Path, paths: list[str]) -> dict:
+    """{路徑: (內容, 權限) 或 None（不存在）}。"""
+    out = {}
+    for rel in paths:
+        path = top / rel
+        out[rel] = (path.read_bytes(), path.stat().st_mode) if path.is_file() else None
+    return out
+
+
+def _restore(top: Path, saved: dict) -> list[str]:
+    """把檔案還原成 _read_files 當時的樣子，回傳還原失敗的路徑。"""
+    failed = []
+    for rel, old in saved.items():
+        try:
+            if _read_files(top, [rel])[rel] == old:
+                continue
+            path = top / rel
+            if old is None:
+                path.unlink()
+            else:
+                path.parent.mkdir(parents=True, exist_ok=True)
+                path.write_bytes(old[0])
+                path.chmod(old[1])
+        except OSError:
+            failed.append(rel)
+    return failed
+
+
+def apply(page_dir: Path, round_: int, repo: Path, only: list[str] = ()) -> list[str]:
+    """套用核准的修改檔（全有或全無），回傳已套用的項目 id。"""
+    checks = check(page_dir, round_, repo)
+    if only:
+        unknown = [i for i in only if i not in {c.item for c in checks}]
+        if unknown:
+            raise SourceError(f"--only 指定的項目不存在、沒有修改來源或未核准：{', '.join(unknown)}")
+        checks = [c for c in checks if c.item in only]
+    bad = [f"{c.item}（{RESULT_LABEL[c.result]}）" for c in checks if c.result != "ok"]
+    if bad:
+        raise SourceError(f"核對沒有通過，沒有套用任何修改：{'、'.join(bad)}")
+
+    top = _toplevel(repo)
+    patches = []
+    for c in checks:
+        if c.patch is not None:
+            content = c.patch.read_bytes()
+            patches.append((c, content if content.endswith(b"\n") else content + b"\n"))
+    if not patches:
+        return []
+
+    # git apply 寫入中途失敗（例如檔案被其他程式占用）時不會自行復原，所以先留底
+    saved = _read_files(top, [p for c, _ in patches for p in patch_paths(c.patch, top)])
+    r = _run(top, [*_APPLY, "-"], b"".join(content for _, content in patches))
+    if r.returncode == 0:
+        return [c.item for c, _ in patches]
+
+    stderr = _text(r.stderr).strip()
+    failed = _restore(top, saved)
+    if failed:
+        raise SourceError(f"套用失敗，下列檔案無法還原，請用 git 檢查：{', '.join(failed)}\n{stderr}")
+    # 逐項累加，找出加入後就套不上的項目
+    good, conflicts = b"", []
+    for c, content in patches:
+        if _run(top, [*_APPLY, "--check", "-"], good + content).returncode:
+            conflicts.append(c.item)
+        else:
+            good += content
+    if conflicts:
+        raise SourceError(f"修改互相衝突，沒有套用任何修改。衝突的項目：{', '.join(conflicts)}")
+    raise SourceError(f"套用失敗，沒有套用任何修改：{stderr}")
+
+
+def main(argv=None) -> int:
+    sys.stdout.reconfigure(encoding="utf-8")
+    sys.stderr.reconfigure(encoding="utf-8")
+    ap = argparse.ArgumentParser(description="計算、核對、套用修改檔")
+    sub = ap.add_subparsers(dest="command", required=True)
+    for name, text in (("stamp", "把 patch_hash、base_hash 寫回 items.json"),
+                       ("check", "核對核准項目的修改檔與原始碼沒有變"),
+                       ("apply", "核對後套用核准的修改檔")):
+        p = sub.add_parser(name, help=text)
+        p.add_argument("page_dir", type=Path)
+        p.add_argument("--repo", type=Path, required=True)
+        if name != "stamp":
+            p.add_argument("--round", type=int, required=True)
+        if name == "apply":
+            p.add_argument("--only", nargs="+", default=[])
+    a = ap.parse_args(argv)
+    try:
+        if a.command == "stamp":
+            ids = stamp(a.page_dir, a.repo)
+            print(f"已更新：{', '.join(ids)}" if ids else "沒有變動")
+        elif a.command == "check":
+            checks = check(a.page_dir, a.round, a.repo)
+            for c in checks:
+                print(f"{c.item}\t{c.variant}\t{RESULT_LABEL[c.result]}")
+            if not checks:
+                print("沒有需要核對的項目")
+            return 0 if all(c.result == "ok" for c in checks) else 1
+        else:
+            ids = apply(a.page_dir, a.round, a.repo, a.only)
+            print(f"已套用：{', '.join(ids)}" if ids else "沒有需要套用的修改")
+    except (OSError, SourceError) as e:
+        print(f"錯誤：{e}", file=sys.stderr)
+        return 1
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())
