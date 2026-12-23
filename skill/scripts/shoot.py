@@ -95,7 +95,8 @@ def _url_allowed(url: str) -> bool:
         if parts.scheme == "file":
             # 主機名稱或路徑裡的 // 會變成網路芳鄰路徑；瀏覽器消去 . 與 .. 後 // 可能移到開頭，所以整條路徑都不准
             path = unquote(parts.path)
-            return not parts.netloc and "//" not in path and "\\" not in path and not _has_control(path)
+            # 少於三個斜線時，瀏覽器把第一段當主機名稱，urlsplit 卻不會
+            return url.lower().startswith("file:///") and not parts.netloc and "//" not in path and "\\" not in path and not _has_control(path)
         parts.port  # 連接埠不是數字時丟 ValueError
         return (parts.scheme in ("http", "https") and "@" not in parts.netloc
                 and parts.hostname in LOCAL_HOSTS)
@@ -106,7 +107,7 @@ def _url_allowed(url: str) -> bool:
 def _check_url(url: str, where: str, errors: list[str]) -> None:
     if not _url_allowed(url):
         errors.append(f"{where}：只接受本機網址（localhost、127.0.0.1、[::1]、file://；"
-                      f"file:// 不可帶主機名稱，路徑不可含 //）：{url}")
+                      f"file 網址要寫成 file:///路徑，不可帶主機名稱，路徑不可含 //）：{url}")
 
 
 def _is_int(value, minimum: int) -> bool:

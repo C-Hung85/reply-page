@@ -1,5 +1,6 @@
 """shoot.py：工作檔檢查（不開瀏覽器）與截圖（本機 server＋已安裝的瀏覽器）。"""
 import base64
+import itertools
 import json
 import subprocess
 import sys
@@ -222,6 +223,10 @@ def test_out_outside_folder(tmp_path, out):
     "file:///\t/server/share", "file:///\r/server/share", "file:///\n/server/share", "fi\tle:///C:/x.html",
     "file:///%09/server/share", "file:///C:/a%00b", "file:///C:/a%7Fb", " file:///C:/x.html", "file:///C:/x.html ",
     "http://localhost/a\tb", "http://localhost/a\x7fb", " http://localhost", "http://localhost ",
+    # file: 後面少於三個斜線時，瀏覽器把第一段當主機名稱
+    "file:/127.0.0.1/C$/x.html", "file:127.0.0.1/share/x.html", "FILE:/127.0.0.1/C$/x.html",
+    "file:/%31%32%37.0.0.1/C$/x.html", "file:/localhost/C$/x.html", "file:/x/../127.0.0.1/C$/x.html",
+    "file:/C:/x.html", "file:C:/x.html",
 ])
 def test_non_local_url_rejected(tmp_path, url):
     assert "只接受本機網址" in errors_of(tmp_path, [shot()], sides={"after": url})
@@ -240,6 +245,8 @@ def test_path_cannot_make_file_url_remote(tmp_path):
     ("file:///./%2e./", "/127.0.0.1/C$/x.html"), ("file://", "localhost/C:/x.html"),
     ("file:///", "\t/server/share"), ("file:///", "%0A/server/share"), ("file:///C:/site", "/x.html "),
     ("http://localhost", "/a\nb"), ("http://localhost", "/a "),
+    ("file:/", "127.0.0.1/C$/x.html"), ("file:", "127.0.0.1/C$/x.html"), ("file:", "/localhost/C$/x.html"),
+    ("FILE:/", "x/../127.0.0.1/C$/x.html"),
 ])
 def test_joined_url_rejected(tmp_path, side, path):
     assert "只接受本機網址" in errors_of(tmp_path, [shot(path=path)], sides={"after": side})
@@ -250,6 +257,28 @@ def test_joined_url_rejected(tmp_path, side, path):
 def test_trailing_slash_joined_with_leading_slash(tmp_path):
     message = errors_of(tmp_path, [shot(path="/index.html")], sides={"after": "file:///C:/site/"})
     assert "a（after）" in message and "路徑不可含 //" in message
+
+
+def file_url_variants() -> list[str]:
+    """file: 網址的各種寫法：0～5 個斜線或反斜線、. 與 .. 段、百分比編碼的分隔符號、大寫 scheme。"""
+    slashes = ["".join(c) for n in range(6) for c in itertools.product("/\\", repeat=n)]
+    return ["".join(parts) + "/share/x.html" for parts in itertools.product(
+        ("file:", "FILE:"), slashes, ("", "./", "../", "%2e/", "x/../", "./%2e./"),
+        ("", "/", "%2F", "%5C"), ("127.0.0.1", "localhost"))]
+
+
+@pytest.mark.page
+def test_allowed_file_urls_have_no_host_in_browser(browser_page):
+    variants = file_url_variants()
+    accepted = [u for u in variants if shoot._url_allowed(u)]
+    assert len(variants) > 3000 and len(accepted) > 10
+    # 只解析、不導覽
+    parsed = browser_page.evaluate(
+        """urls => urls.map(u => {
+          try { const p = new URL(u); return [p.host, p.pathname]; } catch { return null; }
+        })""", accepted)
+    remote = [(u, p) for u, p in zip(accepted, parsed) if p and (p[0] or p[1].startswith("//"))]
+    assert remote == []
 
 
 def test_path_cannot_change_host(tmp_path):
