@@ -6,6 +6,11 @@ import unicodedata
 from pathlib import Path
 
 FORMAT = "reply-page/1"
+# items.json 有任何項目用到 shots 時必須是 /2；回覆檔與決定紀錄一律用 FORMAT
+FORMAT_SHOTS = "reply-page/2"
+ITEM_FORMATS = (FORMAT, FORMAT_SHOTS)
+
+SHOT_MIME = {".png": "image/png", ".jpg": "image/jpeg", ".jpeg": "image/jpeg", ".webp": "image/webp"}
 
 TYPE_CHOICES = {
     "approve": {"approve", "keep"},
@@ -17,6 +22,7 @@ COMMON_CHOICES = {"verify", "unclear", "discuss", ""}
 _ID_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]*$")
 _PATH_RE = re.compile(r"[\w.\-]*[/\\][\w.\-/\\]*\.[A-Za-z0-9]+")
 _CODE_RE = re.compile(r"\b[A-Z]\d+-[A-Z]\d+\b")
+_SHA256_RE = re.compile(r"[0-9a-f]{64}")
 _HASH_FIELDS = ("type", "question", "before", "after", "options", "asks", "effect", "evidence")
 
 
@@ -49,8 +55,17 @@ def local_path_inside(base_dir: Path, src: str) -> bool:
     return True
 
 
-def _file_sha256(path: Path) -> str:
+def file_sha256(path: Path) -> str:
     return hashlib.sha256(path.read_bytes()).hexdigest()
+
+
+def shot_images(shot: dict) -> list[tuple[str, str]]:
+    """一組截圖的 (版本鍵, 路徑)；版本鍵為 before、after 或 opt:<選項 id>。"""
+    pairs = [(k, shot[k]) for k in ("before", "after") if k in shot]
+    options = shot.get("options")
+    if isinstance(options, dict):
+        pairs += [(f"opt:{k}", v) for k, v in options.items()]
+    return pairs
 
 
 def item_hash(item: dict, base_dir: Path) -> str:
@@ -60,9 +75,21 @@ def item_hash(item: dict, base_dir: Path) -> str:
         for img in item["images"]:
             src = img.get("src", "")
             if _is_local_src(src) and (Path(base_dir) / src).is_file():
-                src = _file_sha256(Path(base_dir) / src)
+                src = file_sha256(Path(base_dir) / src)
             images.append({"src": src, "caption": img.get("caption", "")})
         payload["images"] = images
+    # 截圖以檔案內容代表、修改檔只取兩個 hash：路徑與 layout 不納入指紋
+    if "shots" in item:
+        payload["shots"] = [
+            {"label": shot["label"], "caption": shot.get("caption", ""),
+             "images": {key: file_sha256(Path(base_dir) / src) for key, src in shot_images(shot)}}
+            for shot in item["shots"]
+        ]
+    if "source" in item:
+        payload["source"] = {
+            key: None if src is None else {k: src[k] for k in ("patch_hash", "base_hash")}
+            for key, src in item["source"].items()
+        }
     text = json.dumps(payload, sort_keys=True, ensure_ascii=False, separators=(",", ":"))
     return hashlib.sha256(text.encode("utf-8")).hexdigest()[:16]
 
@@ -124,6 +151,91 @@ def _jargon_hits(text, extra):
     return hits
 
 
+def _check_shots(item: dict, label: str, base_dir: Path) -> list[str]:
+    """有 shots 的項目：檢查 shots 與 source。"""
+    t = item.get("type")
+    if t == "supply":
+        return [f"{label}：supply 項不可有 shots"]
+    shots = item["shots"]
+    if not isinstance(shots, list) or not shots:
+        return [f"{label}：shots 必須是非空清單"]
+    options = item.get("options")
+    option_ids = {o["id"] for o in options if isinstance(o, dict) and isinstance(o.get("id"), str)} \
+        if isinstance(options, list) else set()
+
+    errors = []
+    names = set()
+    for shot in shots:
+        if not isinstance(shot, dict):
+            errors.append(f"{label}：shots 每組必須是物件")
+            continue
+        name = shot.get("label")
+        if not _nes(name):
+            errors.append(f"{label}：shots 每組需要 label（非空文字）")
+        elif name in names:
+            errors.append(f"{label}：shots 的 label 重複：{name}")
+        else:
+            names.add(name)
+        if not isinstance(shot.get("caption", ""), str):
+            errors.append(f"{label}：shots 的 caption 必須是文字")
+        if shot.get("layout", "side") not in ("side", "stack"):
+            errors.append(f"{label}：shots 的 layout 只能是 side 或 stack")
+
+        if t == "approve":
+            if "before" not in shot or "after" not in shot or "options" in shot:
+                errors.append(f"{label}：approve 項的 shots 每組要有 before 與 after，不可有 options")
+        elif t == "choose":
+            imgs = shot.get("options")
+            if not isinstance(imgs, dict) or set(imgs) != option_ids or "after" in shot:
+                errors.append(f"{label}：choose 項的 shots 每組要有 options 且恰好涵蓋全部選項 id，不可有 after")
+
+        for key, src in shot_images(shot):
+            where = f"{label}：shots 的 {key} 圖片"
+            if not isinstance(src, str) or not _is_local_src(src):
+                errors.append(f"{where}只接受本機檔案：{src!r}")
+            elif not local_path_inside(base_dir, src):
+                errors.append(f"{where}必須在頁面資料夾內（不可用絕對路徑或 ..）：{src}")
+            elif Path(src).suffix.lower() not in SHOT_MIME:
+                errors.append(f"{where}只接受 PNG、JPEG 或 WebP：{src}")
+            elif not (base_dir / src).is_file():
+                errors.append(f"{where}檔案不存在：{src}")
+
+    source = item.get("source")
+    if not isinstance(source, dict):
+        errors.append(f"{label}：有 shots 就必須有 source（物件）")
+    elif t == "approve":
+        if set(source) != {"after"}:
+            errors.append(f"{label}：approve 項的 source 只能有 after")
+        else:
+            errors += _check_source(source["after"], f"{label}：source.after", base_dir)
+    elif t == "choose":
+        if set(source) != option_ids:
+            errors.append(f"{label}：choose 項的 source 要恰好涵蓋全部選項 id")
+        for key, entry in source.items():
+            # 沒有修改的選項填 null
+            if entry is not None:
+                errors += _check_source(entry, f"{label}：source.{key}", base_dir)
+    return errors
+
+
+def _check_source(entry, where: str, base_dir: Path) -> list[str]:
+    if not isinstance(entry, dict):
+        return [f"{where} 必須是物件"]
+    errors = []
+    for key in ("patch_hash", "base_hash"):
+        value = entry.get(key)
+        if not isinstance(value, str) or not _SHA256_RE.fullmatch(value):
+            errors.append(f"{where} 的 {key} 缺少或格式不對（64 位小寫十六進位）；請先執行 source.py stamp")
+    patch = entry.get("patch")
+    if not isinstance(patch, str) or not local_path_inside(base_dir, patch):
+        errors.append(f"{where} 的 patch 必須是頁面資料夾內的相對路徑：{patch!r}")
+    elif not (base_dir / patch).is_file():
+        errors.append(f"{where} 的修改檔不存在：{patch}")
+    elif not errors and file_sha256(base_dir / patch) != entry["patch_hash"]:
+        errors.append(f"{where} 的修改檔內容與 patch_hash 不符：{patch}；請先執行 source.py stamp")
+    return errors
+
+
 def validate_items(data: dict, base_dir: Path, jargon: list[str] = ()) -> tuple[list[str], list[str]]:
     errors: list[str] = []
     warnings: list[str] = []
@@ -131,8 +243,8 @@ def validate_items(data: dict, base_dir: Path, jargon: list[str] = ()) -> tuple[
 
     if not isinstance(data, dict):
         return ["資料最外層必須是物件"], warnings
-    if data.get("format") != FORMAT:
-        errors.append(f"format 必須是 {FORMAT}，目前是 {data.get('format')!r}")
+    if data.get("format") not in ITEM_FORMATS:
+        errors.append(f"format 必須是 {FORMAT} 或 {FORMAT_SHOTS}，目前是 {data.get('format')!r}")
     page = data.get("page")
     if not isinstance(page, dict):
         errors.append("缺少 page 區塊")
@@ -191,9 +303,11 @@ def validate_items(data: dict, base_dir: Path, jargon: list[str] = ()) -> tuple[
             errors.append(f"{label}：group {grp!r} 不存在於 groups")
 
         if t == "approve":
-            for key in ("before", "after"):
-                if not _nes(item.get(key)):
-                    errors.append(f"{label}：approve 項缺少 {key}")
+            # 有 shots 時兩段文字可以一起省略
+            if "shots" not in item or "before" in item or "after" in item:
+                for key in ("before", "after"):
+                    if not _nes(item.get(key)):
+                        errors.append(f"{label}：approve 項缺少 {key}")
         elif t == "choose":
             opts = item.get("options")
             if not isinstance(opts, list) or not opts:
@@ -240,6 +354,13 @@ def validate_items(data: dict, base_dir: Path, jargon: list[str] = ()) -> tuple[
                 errors.append(f"{label}：images 的本機檔案必須在頁面資料夾內（不可用絕對路徑或 ..）：{src}")
             elif not (base_dir / src).is_file():
                 errors.append(f"{label}：images 的本機檔案不存在：{src}")
+
+        if "shots" in item:
+            if data.get("format") == FORMAT:
+                errors.append(f"{label}：有 shots 時 format 必須是 {FORMAT_SHOTS}")
+            errors += _check_shots(item, label, base_dir)
+        elif "source" in item:
+            errors.append(f"{label}：沒有 shots 時不可有 source")
 
         ev = item.get("evidence", [])
         if not isinstance(ev, list):

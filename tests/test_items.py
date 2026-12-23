@@ -27,7 +27,7 @@ def test_valid_fixture_has_no_errors(items_basic, tmp_page):
     (lambda d: d["items"][0].update(id="題目一"), "ASCII"),
     (lambda d: d["items"][0].pop("question"), "question"),
     (lambda d: d["items"][0].pop("where"), "where"),
-    (lambda d: d.update(format="reply-page/2"), "format"),
+    (lambda d: d.update(format="reply-page/3"), "format"),
     (lambda d: first(d, "approve").pop("after"), "after"),
     (lambda d: first(d, "choose").update(options=[]), "options"),
     (lambda d: first(d, "supply").update(asks=[]), "asks"),
