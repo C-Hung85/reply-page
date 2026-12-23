@@ -9,7 +9,7 @@ import pytest
 
 import source
 from rp_items import load_items, validate_items
-from shots_helpers import add_shots
+from shots_helpers import add_shots, documented_patch, documented_restore
 
 CJK = "樣式 資料夾/主頁 版面.css"
 LINES = [f"line {n}\n" for n in range(1, 31)]
@@ -120,9 +120,10 @@ def make_items(page, spec):
 
 
 def decide(page, decisions):
-    """存成第 1 輪快照，並寫入決定紀錄。decisions：{id: (status, choice)}。"""
+    """存成第 1 輪快照，並寫入決定紀錄。decisions：{id: (status, choice[, 備註清單])}。"""
     write(page, "rounds/r1/items.json", (page / "items.json").read_bytes())
-    items = {iid: {"status": s, "choice": c} for iid, (s, c) in decisions.items()}
+    items = {iid: {"status": s, "choice": c, "notes": [{"by": "甲", "note": n} for n in (rest[0] if rest else [])]}
+             for iid, (s, c, *rest) in decisions.items()}
     items.setdefault("text-only", {"status": "approved", "choice": "approve"})
     write(page, "decisions-r1.json", json.dumps({"format": "reply-page/1", "round": 1, "items": items}))
 
@@ -712,3 +713,231 @@ def test_crlf_converted_patch_recovery(repo, page, tmp_path):
     (page / rel).unlink()
     git(page, "checkout", "--", rel)
     assert results(page, repo) == [("a-1", "after", "ok")]
+
+
+# ---- 選了方案但附備註 ----
+
+def noted(repo, page, notes):
+    other = make_patch(repo, lambda r: edit(r, "other.txt", "other", "OTHER"))
+    prepare(repo, page, {"c-1": {"x": patch_line(repo, 3), "keep": None}, "a-1": {"after": other}},
+            {"c-1": ("chosen", "opt:x", notes), "a-1": APPROVED})
+
+
+def check_lines(page, repo, capsys):
+    assert source.main(["check", str(page), "--round", "1", "--repo", str(repo)]) == 0
+    return [line.split("\t") for line in capsys.readouterr().out.split("\n") if line]
+
+
+def test_check_shows_notes_on_one_line_without_control_characters(repo, page, capsys):
+    noted(repo, page, ["標題\r\n再大一點\x1b[31m\u202e\u2028\t好嗎", "第二則"])
+    lines = check_lines(page, repo, capsys)
+    assert lines == [["c-1", "x", "通過", "有備註　甲：標題 再大一點 [31m 好嗎；甲：第二則"],
+                     ["a-1", "after", "通過"]]
+
+
+def test_apply_refuses_chosen_with_note_unless_named(repo, page, capsys):
+    noted(repo, page, ["標題再大一點"])
+    before = state(repo)
+    with pytest.raises(source.SourceError) as e:
+        source.apply(page, 1, repo)
+    message = str(e.value)
+    assert "c-1" in message and "a-1" not in message and "先讀備註" in message and "--only" in message
+    assert "沒有套用任何修改" in message and state(repo) == before
+    with pytest.raises(source.SourceError, match="c-1"):
+        source.apply(page, 1, repo, [])
+    assert source.apply(page, 1, repo, ["c-1", "a-1"]) == ["c-1", "a-1"]
+
+
+def test_apply_only_others_leaves_noted_item(repo, page):
+    noted(repo, page, ["標題再大一點"])
+    assert source.apply(page, 1, repo, ["a-1"]) == ["a-1"]
+    assert (repo / "app.txt").read_bytes() == "".join(LINES).encode()
+
+
+def test_blank_note_counts_as_empty(repo, page, capsys):
+    noted(repo, page, [" \r\n\t\u3000"])
+    assert check_lines(page, repo, capsys) == [["c-1", "x", "通過"], ["a-1", "after", "通過"]]
+    assert source.apply(page, 1, repo) == ["c-1", "a-1"]
+
+
+def test_apply_note_on_unchanged_option_does_not_block(repo, page):
+    """選到沒有修改的方案時，apply 沒有要套用的東西。"""
+    prepare(repo, page, {"c-1": {"x": patch_line(repo, 3), "keep": None}},
+            {"c-1": ("chosen", "opt:keep", ["先這樣"])})
+    assert source.apply(page, 1, repo) == []
+
+
+# ---- stamp 改寫既有指紋時的提醒 ----
+
+def stamp_output(page, repo, capsys):
+    assert source.main(["stamp", str(page), "--repo", str(repo)]) == 0
+    out = capsys.readouterr()
+    return [line for line in (out.out + out.err).split("\n") if line.startswith("警告")]
+
+
+@pytest.mark.parametrize("change_patch, change_source, said, unsaid", [
+    (True, False, ["修改檔"], ["原始碼"]),
+    (False, True, ["原始碼"], ["修改檔"]),
+    (True, True, ["修改檔", "原始碼"], []),
+])
+def test_stamp_warns_when_replacing_hashes(repo, page, capsys, change_patch, change_source, said, unsaid):
+    make_items(page, {"a-1": {"after": patch_line(repo, 3)}, "a-2": {"after": patch_line(repo, 20)}})
+    assert stamp_output(page, repo, capsys) == []   # 第一次
+    assert stamp_output(page, repo, capsys) == []   # 沒有變動
+    if change_patch:
+        write(page, "proposals/r1/a-1.after.patch", patch_line(repo, 4))
+    if change_source:
+        edit(repo, "app.txt", "line 10\n", "line 10 local\n")   # 兩個項目都動 app.txt
+    warnings = stamp_output(page, repo, capsys)
+    assert len(warnings) == (2 if change_source else 1)
+    first = warnings[0]
+    assert "a-1" in first and "截圖" in first and "重截" in first
+    assert all(word in first for word in said) and not any(word in first for word in unsaid)
+    assert stamp_output(page, repo, capsys) == []
+
+
+def test_stamp_warns_once_per_item(repo, page, capsys):
+    make_items(page, {"c-1": {"x": patch_line(repo, 3), "y": patch_line(repo, 20)}})
+    assert stamp_output(page, repo, capsys) == []
+    edit(repo, "app.txt", "line 10\n", "line 10 local\n")
+    warnings = stamp_output(page, repo, capsys)
+    assert len(warnings) == 1 and "c-1" in warnings[0]
+
+
+# ---- 修改檔標頭的 a/、b/ 前綴 ----
+
+def every_kind(r):
+    write(r, "sub/new.css", "new\n")
+    write(r, "sub/new.bin", b"\0new")
+    (r / "old.txt").unlink()
+    write(r, "bin.dat", bytes(reversed(range(256))))
+    edit(r, CJK, "red", "blue")
+
+
+def only_additions(r):
+    write(r, "sub/new.css", "new\n")
+
+
+def in_folder_a(r):
+    write(r, "a/f.txt", "new\n")
+
+
+def in_folder_b(r):
+    write(r, "b/f.txt", "new\n")
+
+
+def empty_file(r):
+    write(r, "sub/empty", "")
+
+
+def config_patch(repo, change, config, *flags):
+    change(repo)
+    git(repo, "add", "-A")
+    patch = git(repo, "-c", config, "diff", "--cached", "--binary", "--no-renames", *flags)
+    git(repo, "reset", "-q", "--hard")
+    git(repo, "clean", "-qfd")
+    return patch
+
+
+CONFIGS = ["diff.noprefix=true", "diff.mnemonicPrefix=true"]
+
+
+def refused_everywhere(repo, page, patch):
+    make_items(page, {"a-1": {"after": patch}})
+    before = state(repo)
+    with pytest.raises(source.SourceError, match="a-1.*a/、b/"):
+        source.stamp(page, repo)
+    data = load_items(page / "items.json")
+    data["items"][0]["source"]["after"].update(patch_hash=hashlib.sha256(patch).hexdigest(), base_hash="0" * 64)
+    write(page, "items.json", json.dumps(data))
+    decide(page, {"a-1": APPROVED})
+    for run in (source.check, source.apply):
+        with pytest.raises(source.SourceError, match="a-1.*a/、b/"):
+            run(page, 1, repo)
+    assert state(repo) == before
+
+
+@pytest.mark.parametrize("config", CONFIGS)
+@pytest.mark.parametrize("change", [every_kind, only_additions, in_folder_a, in_folder_b, empty_file])
+def test_patch_without_ab_prefixes_refused(repo, page, config, change):
+    refused_everywhere(repo, page, config_patch(repo, change, config))
+
+
+def test_patch_with_a_file_lacking_git_header_refused(repo, page):
+    plain = b"--- other.txt\n+++ other.txt\n@@ -1 +1 @@\n-other\n+OTHER\n"
+    refused_everywhere(repo, page, patch_line(repo, 3) + plain)
+
+
+@pytest.mark.parametrize("config", CONFIGS)
+@pytest.mark.parametrize("change", [every_kind, only_additions, in_folder_a, in_folder_b, empty_file])
+def test_documented_diff_options_override_user_config(repo, page, config, change):
+    patch = config_patch(repo, change, config, "--no-ext-diff", "--src-prefix=a/", "--dst-prefix=b/")
+    prepare(repo, page, {"a-1": {"after": patch}}, {"a-1": APPROVED})
+    assert source.apply(page, 1, repo) == ["a-1"]
+
+
+# ---- SKILL.md 的產生修改檔步驟 ----
+
+def follow_skill(repo, tmp_path, page, change) -> bytes:
+    """在 after worktree 做修改，照 SKILL.md 產生修改檔並還原；回傳修改檔內容。"""
+    worktree = tmp_path / "after"
+    git(repo, "worktree", "add", "-q", "--detach", str(worktree), "HEAD")
+    change(worktree)
+    patch = tmp_path / "documented.patch"
+    documented_patch(worktree, patch)
+    documented_restore(worktree, patch)
+    assert git(worktree, "status", "--porcelain", "--untracked-files=all") == b""
+    assert git(worktree, "diff", "HEAD") == b""
+    return patch.read_bytes()
+
+
+def apply_patch(repo, page, patch):
+    prepare(repo, page, {"a-1": {"after": patch}}, {"a-1": APPROVED})
+    assert source.apply(page, 1, repo) == ["a-1"]
+
+
+def test_documented_steps_keep_deletions(repo, page, tmp_path):
+    def change(r):
+        edit(r, "other.txt", "other", "OTHER")
+        (r / "old.txt").unlink()
+        write(r, "new.txt", "new\n")
+
+    patch = follow_skill(repo, tmp_path, page, change)
+    write(page, "all.patch", patch)
+    assert sorted(source.patch_paths(page / "all.patch", repo)) == ["new.txt", "old.txt", "other.txt"]
+    apply_patch(repo, page, patch)
+    assert not (repo / "old.txt").exists()
+    assert (repo / "other.txt").read_bytes() == b"OTHER\n"
+    assert (repo / "new.txt").read_bytes() == b"new\n"
+
+
+def test_documented_steps_deletion_only(repo, page, tmp_path):
+    apply_patch(repo, page, follow_skill(repo, tmp_path, page, lambda r: (r / "old.txt").unlink()))
+    assert not (repo / "old.txt").exists()
+
+
+def test_documented_steps_ignore_textconv(repo, page, tmp_path):
+    git(repo, "config", "diff.cut.textconv", "head -c 2")
+    write(repo, ".git/info/attributes", "*.txt diff=cut\n")
+
+    def change(r):
+        edit(r, "other.txt", "other", "OTHER content")
+        write(r, "new.txt", "a whole new line\nand another\n")
+
+    apply_patch(repo, page, follow_skill(repo, tmp_path, page, change))
+    assert (repo / "other.txt").read_bytes() == b"OTHER content\n"
+    assert (repo / "new.txt").read_bytes() == b"a whole new line\nand another\n"
+
+
+def test_empty_patch_has_its_own_message(repo, page, tmp_path):
+    worktree = tmp_path / "after"
+    git(repo, "worktree", "add", "-q", "--detach", str(worktree), "HEAD")
+    documented_patch(worktree, tmp_path / "documented.patch")
+    patch = (tmp_path / "documented.patch").read_bytes()
+    assert patch == b""
+    make_items(page, {"a-1": {"after": patch}})
+    with pytest.raises(source.SourceError) as e:
+        source.stamp(page, repo)
+    message = str(e.value)
+    assert "a-1" in message and "修改檔是空的" in message and "after worktree" in message
+    assert "前綴" not in message

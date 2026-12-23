@@ -249,6 +249,20 @@ def _check_source(entry, where: str, base_dir: Path) -> list[str]:
     return errors
 
 
+def _same_image_warnings(item: dict, label: str, base_dir: Path) -> list[str]:
+    """同一視角有版本的圖片內容相同時提醒；沒有修改的選項本來就可能相同，不比。"""
+    unchanged = {f"opt:{k}" for k, v in item["source"].items() if v is None}
+    warnings = []
+    for shot in item["shots"]:
+        same: dict[str, list[str]] = {}
+        for key, src in shot_images(shot):
+            if key not in unchanged:
+                same.setdefault(file_sha256(base_dir / src), []).append(key)
+        warnings += [f"{label}：shots「{shot['label']}」的 {'、'.join(keys)} 圖片內容完全相同，可能截到同一個版本"
+                     for keys in same.values() if len(keys) > 1]
+    return warnings
+
+
 def validate_items(data: dict, base_dir: Path, jargon: list[str] = ()) -> tuple[list[str], list[str]]:
     errors: list[str] = []
     warnings: list[str] = []
@@ -371,7 +385,10 @@ def validate_items(data: dict, base_dir: Path, jargon: list[str] = ()) -> tuple[
         if "shots" in item:
             if data.get("format") == FORMAT:
                 errors.append(f"{label}：有 shots 時 format 必須是 {FORMAT_SHOTS}")
-            errors += _check_shots(item, label, base_dir)
+            shot_errors = _check_shots(item, label, base_dir)
+            errors += shot_errors
+            if not shot_errors:
+                warnings += _same_image_warnings(item, label, base_dir)
         elif "source" in item:
             errors.append(f"{label}：沒有 shots 時不可有 source")
 
@@ -386,6 +403,10 @@ def validate_items(data: dict, base_dir: Path, jargon: list[str] = ()) -> tuple[
 
         for key in ("question", "where"):
             scan.append((f"{label}.{key}", item.get(key)))
+        shots = item.get("shots")
+        for shot in shots if isinstance(shots, list) else []:
+            if isinstance(shot, dict):
+                scan += [(f"{label}.shots.{key}", shot.get(key)) for key in ("label", "caption")]
         eff = item.get("effect")
         if isinstance(eff, dict):
             for k, v in eff.items():

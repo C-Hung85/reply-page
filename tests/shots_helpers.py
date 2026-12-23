@@ -2,6 +2,7 @@
 import hashlib
 import json
 import struct
+import subprocess
 import zlib
 from pathlib import Path
 
@@ -60,3 +61,33 @@ def add_shots(page_dir, item_id, labels=("手機",), before=True, size=(4, 4)):
         item["source"] = {"after": source(item_id)}
     data["format"] = "reply-page/2"
     items_path.write_text(json.dumps(data, ensure_ascii=False, indent=2), encoding="utf-8")
+
+
+SKILL = Path(__file__).resolve().parent.parent / "skill" / "SKILL.md"
+
+
+def _documented(verb: str) -> str:
+    """SKILL.md 裡在 after worktree 執行的那一行 git 指令（去掉 git -C 與註解）。"""
+    prefix = "git -C <暫存>/after "
+    lines = [line for line in SKILL.read_text(encoding="utf-8").splitlines()
+             if line.startswith(f"{prefix}{verb} ")]
+    assert len(lines) == 1, (verb, lines)
+    return lines[0][len(prefix):].split("#")[0].strip()
+
+
+def _run_git(worktree, args: list) -> None:
+    subprocess.run(["git", "-C", str(worktree), *map(str, args)], check=True, capture_output=True)
+
+
+def documented_patch(worktree, patch) -> None:
+    """照 SKILL.md 把 worktree 的修改存成修改檔。"""
+    _run_git(worktree, _documented("add").split())
+    diff, output = _documented("diff").split("--output=")
+    assert output.endswith(".patch"), output
+    _run_git(worktree, [*diff.split(), f"--output={patch}"])
+
+
+def documented_restore(worktree, patch) -> None:
+    """照 SKILL.md 還原 worktree。"""
+    _run_git(worktree, [*_documented("apply").split(" <")[0].split(), patch])
+    _run_git(worktree, _documented("reset").split())

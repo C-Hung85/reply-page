@@ -210,3 +210,45 @@ def test_hash_ignores_layout_and_paths(shots_page):
     (shots_page / item["source"]["after"]["patch"]).rename(shots_page / "renamed.patch")
     item["source"]["after"]["patch"] = "renamed.patch"
     assert item_hash(item, shots_page) == base
+
+
+def warnings_of(data, page, jargon=()):
+    return validate_items(data, page, jargon)[1]
+
+
+def copy_image(page, src, dst):
+    (page / dst).write_bytes((page / src).read_bytes())
+
+
+def test_identical_versions_of_a_view_warn(shots_page):
+    data = load(shots_page)
+    assert warnings_of(data, shots_page) == []
+    s = shot(data, n=1)
+    copy_image(shots_page, s["before"], s["after"])
+    s = shot(data, "c-1")
+    copy_image(shots_page, s["options"]["merge"], s["options"]["split"])
+    errors, warnings = validate_items(data, shots_page)
+    assert errors == []
+    assert len(warnings) == 2
+    assert all(word in warnings[0] for word in ("a-1", "桌面", "before", "after", "相同"))
+    assert all(word in warnings[1] for word in ("c-1", "手機", "opt:merge", "opt:split", "相同"))
+    assert "opt:merge" not in warnings[0] and "before" not in warnings[1]
+
+
+def test_identical_option_without_change_does_not_warn(shots_page):
+    data = load(shots_page)
+    by_id(data, "c-1")["source"]["split"] = None
+    s = shot(data, "c-1")
+    copy_image(shots_page, s["before"], s["options"]["split"])
+    assert warnings_of(data, shots_page) == []
+    copy_image(shots_page, s["before"], s["options"]["merge"])
+    warnings = warnings_of(data, shots_page)
+    assert len(warnings) == 1 and "opt:merge" in warnings[0] and "opt:split" not in warnings[0]
+
+
+def test_shot_label_and_caption_are_scanned(shots_page):
+    data = load(shots_page)
+    shot(data).update(label="hero 元件", caption="見 src/app/main.css")
+    warnings = warnings_of(data, shots_page, ["hero"])
+    assert any("a-1.shots" in w and "label" in w and "hero" in w for w in warnings), warnings
+    assert any("a-1.shots" in w and "caption" in w and "src/app/main.css" in w for w in warnings), warnings

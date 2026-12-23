@@ -2,6 +2,8 @@
 import re
 from pathlib import Path
 
+import source
+
 SKILL = Path(__file__).resolve().parent.parent / "skill" / "SKILL.md"
 
 
@@ -24,7 +26,7 @@ ROOT = SKILL.parent.parent
 def test_skill_md_covers_shots():
     text = SKILL.read_text(encoding="utf-8")
     for phrase in ("source.py stamp", "source.py check", "source.py apply", "shoot.py",
-                   "git diff --binary --no-renames --output=", "只能用本機檔案", "-applied/",
+                   f"{source._DIFF_COMMAND} --output=", "只能用本機檔案", "-applied/",
                    "reply-page/2", "proposals/", "*.patch -text", "manifest.json"):
         assert phrase in text, phrase
 
@@ -37,3 +39,11 @@ def test_no_private_paths_in_shipped_files():
     hits = [f"{p.relative_to(ROOT)}: {m.group(0)}"
             for p in files for m in private.finditer(p.read_text(encoding="utf-8"))]
     assert hits == []
+
+
+def test_skill_md_diff_command_matches_source():
+    """文件裡每一處產生修改檔的指令都和 source.py 提示的相同。"""
+    text = SKILL.read_text(encoding="utf-8")
+    options = source._DIFF_COMMAND.removeprefix("git diff ")
+    found = re.findall(r"diff (--binary[^`\n]*?) --output=", text)
+    assert found == [options, options]

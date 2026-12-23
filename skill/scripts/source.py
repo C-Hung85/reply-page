@@ -12,16 +12,22 @@ import subprocess
 import sys
 import tempfile
 import time
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).parent))
 
-from rp_items import CRLF_HINT, crlf_converted, file_sha256, load_items, local_path_inside  # noqa: E402
+from rp_items import CRLF_HINT, _SHA256_RE, crlf_converted, file_sha256, load_items, local_path_inside  # noqa: E402
 from rp_replies import ReplyError, load_snapshot  # noqa: E402
 
 RESULT_LABEL = {"ok": "通過", "patch-changed": "修改檔變了", "patch-crlf": "修改檔的換行被轉成 CRLF",
                 "source-changed": "原始碼變了"}
+# stamp 寫入的欄位，以及它變了代表什麼變了
+_STAMPED = {"patch_hash": "修改檔", "base_hash": "原始碼"}
+_DIFF_COMMAND = ("git diff --binary --no-renames --no-ext-diff --no-textconv "
+                 "--src-prefix=a/ --dst-prefix=b/ HEAD")
+# 修改檔裡每個檔案的標頭列：兩邊是同一路徑，分別帶 a/、b/ 前綴（含特殊字元的路徑有引號）
+_GIT_HEADER = re.compile(rb'diff --git (?:a/(.+) b/\1|"a/(.+)" "b/\2")\r?')
 # 不讓使用者的 git 設定改寫或拒收修改檔內容
 _APPLY = ["apply", "--whitespace=nowarn"]
 _BACKUP_PREFIX = "reply-page-backup-"
@@ -42,6 +48,8 @@ class Check:
     variant: str
     patch: Path | None   # 沒有修改的選項為 None
     result: str
+    chosen: bool = False
+    notes: list[str] = field(default_factory=list)   # 「姓名：備註」，各壓成一行
 
 
 def _run(cwd: Path, args: list[str], data: bytes | None = None) -> subprocess.CompletedProcess:
@@ -93,20 +101,32 @@ def _parents(rel: str) -> list[str]:
 def patch_paths(patch: Path, repo: Path) -> list[str]:
     """修改檔涉及的檔案（相對於 repo 最上層，含新增與刪除）。
 
-    含改名或複製紀錄、或涉及符號連結的修改檔拒收。
+    含改名或複製紀錄、涉及符號連結、或標頭沒有 a/、b/ 前綴的修改檔拒收。
     """
     patch = Path(patch).resolve()
     try:
         content = patch.read_bytes()
     except OSError as e:
         raise SourceError(f"讀不到修改檔 {patch}：{e}")
-    if any(line.startswith((b"rename from ", b"copy from ")) for line in content.split(b"\n")):
-        raise SourceError(f"修改檔含改名或複製紀錄：{patch.name}；請用 git diff --binary --no-renames 重新產生")
+    if not content.strip():
+        raise SourceError(f"修改檔是空的：{patch.name}；確認修改真的做在新版 worktree（after worktree）上")
+    lines = content.split(b"\n")
+    if any(line.startswith((b"rename from ", b"copy from ")) for line in lines):
+        raise SourceError(f"修改檔含改名或複製紀錄：{patch.name}；請用 {_DIFF_COMMAND} 重新產生")
     if _SYMLINK_MODE.search(content):
         raise SourceError(f"修改檔涉及符號連結，不支援：{patch.name}")
+    # git apply 固定去掉第一層目錄，前綴不是 a/、b/ 時會套到別的路徑
+    wrong_prefix = SourceError(f"修改檔的標頭沒有 a/、b/ 前綴，套用時路徑會被切錯：{patch.name}；"
+                               f"請用 {_DIFF_COMMAND} 重新產生")
+    headers = [line for line in lines if line.startswith(b"diff --git ")]
+    if not headers or not all(_GIT_HEADER.fullmatch(line) for line in headers):
+        raise wrong_prefix
     top = _toplevel(repo)
     out = _git(top, *_APPLY, "--numstat", "-z", str(patch))
     paths = [record.split("\t", 2)[2] for record in out.split("\0") if record]
+    # 沒有 diff --git 標頭的檔案段落不會出現在 headers
+    if len(paths) != len(headers):
+        raise wrong_prefix
     for path in paths:
         for part in [*_parents(path), path]:
             if (top / part).is_symlink():
@@ -153,7 +173,7 @@ def _patch_file(entry: dict, page_dir: Path, iid: str) -> Path:
 def stamp(page_dir: Path, repo: Path) -> list[str]:
     """算出各修改檔的 patch_hash 與 base_hash 寫回 items.json，回傳有變動的項目 id。
 
-    任何一個修改檔有問題就整份不寫。
+    任何一個修改檔有問題就整份不寫。改寫掉原有的指紋時，逐項印警告。
     """
     page_dir = Path(page_dir)
     items_path = page_dir / "items.json"
@@ -167,6 +187,7 @@ def stamp(page_dir: Path, repo: Path) -> list[str]:
     top = _toplevel(repo)
 
     changed = []
+    replaced: dict = {}   # 項目 id -> 被改寫的欄位
     for item in items:
         if "source" not in item:
             continue
@@ -188,6 +209,10 @@ def stamp(page_dir: Path, repo: Path) -> list[str]:
             if r.returncode:
                 raise SourceError(f"{iid}：修改檔無法套用到目前的原始碼：{entry['patch']}\n{_text(r.stderr).strip()}")
             hashes = {"patch_hash": file_sha256(patch), "base_hash": base_hash(paths, top)}
+            for key, value in hashes.items():
+                old = entry.get(key)
+                if isinstance(old, str) and _SHA256_RE.fullmatch(old) and old != value:
+                    replaced.setdefault(iid, set()).add(key)
             if any(entry.get(k) != v for k, v in hashes.items()):
                 entry.update(hashes)
                 if iid not in changed:
@@ -201,6 +226,10 @@ def stamp(page_dir: Path, repo: Path) -> list[str]:
         finally:
             if tmp.exists():
                 tmp.unlink()
+    for iid, keys in replaced.items():
+        what = "、".join(f"{name}變了" for key, name in _STAMPED.items() if key in keys)
+        print(f"警告：{iid}：{what}，指紋已改寫；這一項的截圖要重截到新資料夾"
+              "（改動之後已經重截的不用再做）", file=sys.stderr)
     return changed
 
 
@@ -214,6 +243,20 @@ def _decisions(page_dir: Path, round_: int) -> dict:
     except (OSError, ValueError, KeyError, TypeError, AttributeError, RecursionError) as e:
         raise SourceError(f"讀不到第 {round_} 輪的決定紀錄 {path.name}（請先執行 merge.py）：{e}")
     return items
+
+
+def _one_line(text) -> str:
+    """填寫者的文字壓成一行，去掉控制與格式字元。"""
+    return " ".join("".join(c if c.isprintable() else " " for c in str(text)).split())
+
+
+def _notes(decision: dict) -> list[str]:
+    """決定紀錄裡非空白的備註，「姓名：備註」。"""
+    out = []
+    for entry in decision.get("notes") or []:
+        if isinstance(entry, dict) and (note := _one_line(entry.get("note") or "")):
+            out.append(f"{_one_line(entry.get('by') or '')}：{note}")
+    return out
 
 
 def check(page_dir: Path, round_: int, repo: Path) -> list[Check]:
@@ -243,8 +286,9 @@ def check(page_dir: Path, round_: int, repo: Path) -> list[Check]:
         if variant not in sources:
             raise SourceError(f"{iid}：快照的 source 沒有版本 {variant!r}")
         entry = sources[variant]
+        chosen, notes = status == "chosen", _notes(decision)
         if entry is None:
-            out.append(Check(iid, variant, None, "ok"))
+            out.append(Check(iid, variant, None, "ok", chosen, notes))
             continue
         patch = _patch_file(entry, page_dir, iid)
         if not patch.is_file():
@@ -257,7 +301,7 @@ def check(page_dir: Path, round_: int, repo: Path) -> list[Check]:
             except SourceError as e:
                 raise SourceError(f"{iid}：{e}")
             result = "ok" if base_hash(paths, top) == entry.get("base_hash") else "source-changed"
-        out.append(Check(iid, variant, patch, result))
+        out.append(Check(iid, variant, patch, result, chosen, notes))
     return out
 
 
@@ -379,6 +423,12 @@ def apply(page_dir: Path, round_: int, repo: Path, only: list[str] = ()) -> list
     if bad:
         hint = f"\n{CRLF_HINT}" if any(c.result == "patch-crlf" for c in checks) else ""
         raise SourceError(f"核對沒有通過，沒有套用任何修改：{'、'.join(bad)}{hint}")
+    # 選了方案又寫備註，備註可能要求修改；--only 指名代表已經讀過
+    noted = [c.item for c in checks if c.chosen and c.notes and c.patch is not None]
+    if noted and not only:
+        raise SourceError(f"下列項目選了方案但附有備註，沒有套用任何修改：{', '.join(noted)}\n"
+                          "請先讀備註（source.py check 會列出）；沒有要求修改的，"
+                          "用 --only 列出這次要套用的全部 id")
 
     patches = []
     for c in checks:
@@ -442,7 +492,8 @@ def main(argv=None) -> int:
         elif a.command == "check":
             checks = check(a.page_dir, a.round, a.repo)
             for c in checks:
-                print(f"{c.item}\t{c.variant}\t{RESULT_LABEL[c.result]}")
+                note = f"\t有備註　{'；'.join(c.notes)}" if c.notes else ""
+                print(f"{c.item}\t{c.variant}\t{RESULT_LABEL[c.result]}{note}")
             if not checks:
                 print("沒有需要核對的項目")
             if any(c.result == "patch-crlf" for c in checks):
