@@ -85,7 +85,8 @@ summary { cursor: pointer; min-height: 32px; padding: 4px 0; }
 .card:not([data-state="answered"]) .toggle { display: none; }
 .rp-broken { color: var(--muted); overflow-wrap: anywhere; }
 /* ----- 截圖比較（對應腳本 6b）----- */
-.card.rp-has-shots { overflow-wrap: anywhere; }
+/* word-break 是給不支援 overflow-wrap: anywhere 的 Safari（15.4 以前）*/
+.card.rp-has-shots { word-break: break-word; overflow-wrap: anywhere; }
 .rp-shot { position: relative; margin: 14px 0; padding-top: 8px; border-top: 1px solid var(--line); }
 .rp-shot-label { font-weight: 700; font-size: 1.05rem; }
 .rp-shot-caption, .rp-ver-effect, .rp-clipped { color: var(--muted); font-size: .9rem; }
@@ -94,17 +95,27 @@ summary { cursor: pointer; min-height: 32px; padding: 4px 0; }
 .rp-shots[data-wide] .rp-shot[data-layout="side"] .rp-versions { grid-template-columns: none; grid-auto-flow: column; grid-auto-columns: minmax(0, 1fr); gap: 10px; }
 .rp-ver { display: flex; flex-direction: column; align-items: stretch; gap: 4px; min-width: 0; }
 .rp-ver-name { font-size: .95rem; }
-.rp-shots[data-wide] .rp-shot[data-layout="side"] .rp-ver-effect { order: 1; }
-.rp-shots[data-wide] .rp-shot[data-layout="side"] .rp-ver button { order: 2; margin-top: auto; }
-.rp-ver button { align-self: flex-start; max-width: 100%; }
+.rp-ver button { align-self: flex-start; justify-self: start; max-width: 100%; }
+/* 左右並排與窄版：版本的各部分直接排進同一個格線，名稱、圖、提示、說明、按鈕各占一列。
+   同一列等高，所以各版本的圖頂端一致；窄版的版本疊在同一欄，切換時位置不動。 */
+.rp-shots:not([data-wide]) .rp-ver,
+.rp-shots[data-wide] .rp-shot[data-layout="side"] .rp-ver { display: contents; }
+.rp-shots:not([data-wide]) .rp-versions,
+.rp-shots[data-wide] .rp-shot[data-layout="side"] .rp-versions { row-gap: 4px; align-items: start; }
+.rp-shots:not([data-wide]) .rp-ver > * { grid-column: 1 !important; }
+.rp-ver > .rp-ver-name { grid-row: 1; }
+.rp-ver > .rp-frame { grid-row: 2; min-width: 0; }
+.rp-ver > .rp-clipped { grid-row: 3; }
+.rp-ver > .rp-ver-effect { grid-row: 4; }
+.rp-ver > button { grid-row: 5; }
 .rp-frame img { display: block; margin: 0 auto; width: auto; height: auto; max-width: 100%; max-height: 420px; border: 1px solid var(--line); border-radius: 6px; }
 .rp-frame img:not([src]) { width: 100%; height: 160px; }
 .rp-ver[data-long] .rp-frame { max-height: 420px; overflow: hidden; border-bottom: 2px dashed var(--line); }
 .rp-ver[data-long] .rp-frame img { max-height: none; }
-.rp-ver[data-long="phone"] .rp-frame { width: 100%; max-width: 360px; align-self: center; }
+.rp-ver[data-long="phone"] .rp-frame { width: 100%; max-width: 360px; align-self: center; justify-self: center; }
 .rp-switch { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 6px; margin: 4px 0 8px; }
 .rp-shots[data-wide] .rp-switch { display: none; }
-.rp-shots:not([data-wide]) .rp-ver:not([data-current]) { display: none; }
+.rp-shots:not([data-wide]) .rp-ver:not([data-current]) > * { visibility: hidden; }
 .rp-sr { position: absolute; width: 1px; height: 1px; overflow: hidden; clip: rect(0 0 0 0); white-space: nowrap; }
 </style>
 </head>
@@ -432,7 +443,9 @@ summary { cursor: pointer; min-height: 32px; padding: 4px 0; }
   }
 
   // ===== 6b. 截圖比較 =====
-  var LONG_RATIO = 2.5;   // 高寬比超過此值視為整頁長圖：不縮小，只顯示上半部
+  // 整頁長圖不縮小，只顯示上半部。長圖：高寬比超過 LONG_RATIO，或寬度達 WIDE_SOURCE 且高大於寬
+  var LONG_RATIO = 2.5;
+  var WIDE_SOURCE = 900;  // 原始寬度（px）
   var SHOT_HEIGHT = 420;  // 卡片內圖片高度上限（px），與樣式一致
   var wideQuery = window.matchMedia("(min-width: 700px)");
   var shotRoots = [];
@@ -475,19 +488,19 @@ summary { cursor: pointer; min-height: 32px; padding: 4px 0; }
       b.setAttribute("aria-pressed", b.getAttribute("data-show") === key ? "true" : "false");
     });
   }
-  function buildVersion(it, shot, v, loads) {
+  function buildVersion(it, shot, v, column, loads) {
     var box = el("div", { class: "rp-ver", "data-ver": v.key });
-    box.appendChild(el("strong", { class: "rp-ver-name", text: v.name }));
+    var parts = [el("strong", { class: "rp-ver-name", text: v.name })];
     var opt = (it.options || []).filter(function (o) { return "opt:" + o.id === v.choice; })[0];
-    if (opt && opt.effect) box.appendChild(el("div", { class: "rp-ver-effect", text: opt.effect }));
+    if (opt && opt.effect) parts.push(el("div", { class: "rp-ver-effect", text: opt.effect }));
     var frame = el("div", { class: "rp-frame" });
     var im = el("img", { alt: STR.shotAlt(shot.label, v.name) });
     var hint = el("div", { class: "rp-clipped", text: STR.clipped, hidden: "" });
     im.addEventListener("load", function () {
       var w = im.naturalWidth, h = im.naturalHeight;
-      if (h <= SHOT_HEIGHT || h <= w * LONG_RATIO) return;
-      // 原始寬度小於 900px 的長圖是手機畫面，不拉滿卡片寬度
-      box.setAttribute("data-long", w < 900 ? "phone" : "page");
+      if (h <= SHOT_HEIGHT || !(h > w * LONG_RATIO || (w >= WIDE_SOURCE && h > w))) return;
+      // 原始寬度小的長圖是手機畫面，不拉滿卡片寬度
+      box.setAttribute("data-long", w < WIDE_SOURCE ? "phone" : "page");
       hint.hidden = false;
     });
     im.addEventListener("error", function () {
@@ -495,9 +508,10 @@ summary { cursor: pointer; min-height: 32px; padding: 4px 0; }
     });
     loads.push(function () { im.src = v.src; });
     frame.appendChild(im);
-    box.appendChild(frame);
-    box.appendChild(hint);
-    if (v.choice) box.appendChild(choiceButton(it, v.choice, STR.pick(v.name)));
+    parts.push(frame, hint);
+    if (v.choice) parts.push(choiceButton(it, v.choice, STR.pick(v.name)));
+    // column 只在左右並排的格線生效（窄版由樣式固定在第一欄）
+    parts.forEach(function (n) { n.style.gridColumn = String(column); box.appendChild(n); });
     return box;
   }
   function buildShot(it, shot, index, loads) {
@@ -511,14 +525,14 @@ summary { cursor: pointer; min-height: 32px; padding: 4px 0; }
     var sw = el("div", { class: "rp-switch", role: "group", "aria-label": shot.label });
     var live = el("div", { class: "rp-sr", "aria-live": "polite" });
     var list = el("div", { class: "rp-versions" });
-    vers.forEach(function (v) {
+    vers.forEach(function (v, i) {
       var b = el("button", { type: "button", "data-show": v.key, text: v.name });
       b.addEventListener("click", function () {
         showVersion(node, v.key);
         live.textContent = v.name;
       });
       sw.appendChild(b);
-      list.appendChild(buildVersion(it, shot, v, loads));
+      list.appendChild(buildVersion(it, shot, v, i + 1, loads));
     });
     node.appendChild(sw);
     node.appendChild(live);

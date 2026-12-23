@@ -131,7 +131,8 @@ def test_layout_override(browser_page, make, layout, count):
 
 def visible_keys(p, iid, n=0):
     return shot(p, iid, n).locator(".rp-ver").evaluate_all(
-        "es => es.filter(e => e.offsetParent !== null).map(e => e.dataset.ver)")
+        "es => es.filter(e => { var f = e.querySelector('.rp-frame'); "
+        "return f.offsetParent !== null && getComputedStyle(f).visibility === 'visible'; }).map(e => e.dataset.ver)")
 
 
 def shown_pressed(p, iid):
@@ -153,12 +154,57 @@ def test_narrow_switches_in_place(browser_page, make):
     shot(p, "c-1").locator('button[data-show="before"]').click()
     assert visible_keys(p, "c-1") == ["before"] and shown_pressed(p, "c-1") == ["before"]
     assert live.text_content() == "原版"
-    assert box(p, "c-1", "before")["y"] <= y  # 同一位置切換（原版沒有效果說明，圖不會往下）
+    assert box(p, "c-1", "before")["y"] == y  # 同一位置切換
     assert visible_keys(p, "c-1", 1) == ["opt:a"]  # 各視角獨立
     assert not ver(p, "c-1", "before").locator("button[data-choice]").count()
     shot(p, "c-1").locator('button[data-show="opt:b"]').click()
     assert ver(p, "c-1", "opt:b").locator("button[data-choice]").is_visible()
     assert not ver(p, "c-1", "opt:a").locator("button[data-choice]").is_visible()
+
+
+UNEVEN = [{"id": "a", "label": "方案 A", "effect": "短"},
+          {"id": "b", "label": "很長的方案名稱" * 6, "effect": "選了之後的影響寫得很長。" * 8},
+          {"id": "c", "label": "方案 C"}]
+
+
+def test_switching_keeps_image_and_button_in_place(browser_page, make):
+    p = browser_page
+    make([choose(options=UNEVEN)], {"c-1": {}}, width=NARROW)
+    ys, buttons = {}, {}
+    for key in ["before", "opt:a", "opt:b", "opt:c"]:
+        shot(p, "c-1").locator(f'button[data-show="{key}"]').click()
+        assert visible_keys(p, "c-1") == [key]
+        b = box(p, "c-1", key)
+        ys[key] = b["y"]
+        if key == "before":
+            continue
+        effect = ver(p, "c-1", key).locator(".rp-ver-effect")
+        button = ver(p, "c-1", key).locator("button[data-choice]")
+        top = button.evaluate("e => e.getBoundingClientRect().y + scrollY")
+        assert top >= b["y"] + b["height"]
+        if effect.count():  # 說明在圖下方、選取按鈕之前
+            r = effect.evaluate("e => { var r = e.getBoundingClientRect(); return [r.y + scrollY, r.bottom + scrollY]; }")
+            assert r[0] >= b["y"] + b["height"] and r[1] <= top
+        buttons[key] = top
+    assert len(set(ys.values())) == 1, ys
+    assert len(set(buttons.values())) == 1, buttons
+
+
+@pytest.mark.parametrize("options,layout", [
+    ([UNEVEN[1]], None),  # 原版＋一個方案：自動左右並排
+    (UNEVEN, "side"),
+])
+def test_side_by_side_tops_align_with_long_name(browser_page, make, options, layout):
+    p = browser_page
+    make([choose(options=options)], {"c-1": {}},
+         tweak=(lambda d: d["items"][0]["shots"][0].update(layout=layout)) if layout else None)
+    keys = ["before"] + [f"opt:{o['id']}" for o in options]
+    assert shot(p, "c-1").get_attribute("data-layout") == "side"
+    bs = boxes(p, "c-1", keys)
+    assert len({b["y"] for b in bs}) == 1, bs
+    assert len({b["x"] for b in bs}) == len(keys)
+    heights = [ver(p, "c-1", k).locator(".rp-ver-name").bounding_box()["height"] for k in keys]
+    assert max(heights) > 30  # 長名稱確實換行
 
 
 def test_crossing_breakpoint_keeps_version_and_reply(browser_page, make):
@@ -300,10 +346,14 @@ def test_shots_position_between_diff_and_images(browser_page, make, width):
 
 
 @BOTH
-def test_tall_shot_clipped_with_hint(browser_page, make, width):
+@pytest.mark.parametrize("size", [(500, 2400), (1280, 2800)], ids=["phone-full-page", "desktop-full-page"])
+def test_tall_shot_clipped_with_hint(browser_page, make, width, size):
     p = browser_page
-    make([approve()], {"p-1": {}}, width=width, files={"shots/r1/p-1/0.after.png": png("tall", 500, 2400)})
-    box(p, "p-1", "after")
+    make([approve()], {"p-1": {}}, width=width, files={"shots/r1/p-1/0.after.png": png("tall", *size)},
+         tweak=lambda d: d["items"][0]["shots"][0].update(layout="stack"))
+    b = box(p, "p-1", "after")
+    # 不縮成看不清的窄條：至少有欄寬或 360px
+    assert b["width"] >= min(360, shot(p, "p-1").locator(".rp-versions").bounding_box()["width"]) - 2
     frame = ver(p, "p-1", "after").locator(".rp-frame")
     assert frame.bounding_box()["height"] <= 421
     assert frame.evaluate("e => e.scrollHeight > e.clientHeight")
@@ -313,9 +363,10 @@ def test_tall_shot_clipped_with_hint(browser_page, make, width):
 
 
 @BOTH
-def test_portrait_screen_fits_height_and_centred(browser_page, make, width):
+@pytest.mark.parametrize("size", [(390, 844), (780, 1688)], ids=["1x", "2x"])
+def test_portrait_screen_fits_height_and_centred(browser_page, make, width, size):
     p = browser_page
-    make([approve()], {"p-1": {"size": (390, 844)}}, width=width,
+    make([approve()], {"p-1": {"size": size}}, width=width,
          tweak=lambda d: d["items"][0]["shots"][0].update(layout="stack"))
     b = box(p, "p-1", "after")
     assert b["height"] <= 421 and b["width"] < 200
