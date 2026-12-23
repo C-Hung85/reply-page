@@ -121,7 +121,8 @@ def test_identical_rebuild_leaves_snapshot_html_untouched(tmp_page, monkeypatch,
     monkeypatch.setattr(build, "TEMPLATE", tpl)
     build_page(tmp_page)
     assert (tmp_page / "rounds/r1/review.html").read_bytes() == snap
-    assert b"<!-- changed -->" in (tmp_page / "review.html").read_bytes()
+    assert (tmp_page / "review.html").read_bytes() == snap
+    assert b"<!-- changed -->" not in snap
 
 
 def test_changed_local_image_requires_new_round(tmp_page):

@@ -10,12 +10,17 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).parent))
 
-from rp_items import _is_local_src, is_https, item_hash, load_items, snapshot_hashes, validate_items  # noqa: E402
+from rp_items import (SHOT_MIME, _is_local_src, is_https, item_hash, load_items, shot_images,  # noqa: E402
+                      snapshot_hashes, validate_items)
 
 SLOT = "/*__RP_DATA__*/"
 TEMPLATE = Path(__file__).resolve().parent.parent / "template.html"
 MAX_IMAGE = 5 * 1024 * 1024
-MAX_TOTAL = 15 * 1024 * 1024
+MiB = 1024 * 1024
+# 產生的 HTML 超過 ARTIFACT_LIMIT 只能用本機檔案（Artifact 上限 16 MiB）；
+# 超過 HARD_LIMIT 不產生（許多 git 託管服務的單檔上限是 100 MB）
+ARTIFACT_LIMIT = 15 * MiB
+HARD_LIMIT = 95 * MiB
 PRIVACY = ("隱私提醒：本機圖片已內嵌進頁面；repo 成員與頁面收到者都看得到，"
            "公開 repo 不適合放未定稿意見與「僅課堂使用」的圖。")
 
@@ -31,26 +36,36 @@ class BuildResult:
     html_path: Path
     snapshot_dir: Path
     warnings: list[str]
+    html_bytes: int
+    delivery: str  # "any"：Artifact 或本機檔案；"local"：只能用本機檔案
 
 
-def _embed_images(item: dict, page_dir: Path, budget: dict, errors: list[str]) -> bool:
-    embedded = False
+def _data_uri(src: str, mime: str, item_id: str, page_dir: Path, sizes: list, errors: list[str]) -> str:
+    """讀本機圖片轉成 data URI；大小記進 sizes（位元組數, 項目 id, 路徑）。"""
+    raw = (page_dir / src).read_bytes()
+    sizes.append((len(raw), item_id, src))
+    if len(raw) > MAX_IMAGE:
+        errors.append(f"{item_id}：圖片超過單張 5 MB：{src}")
+    return f"data:{mime};base64,{base64.b64encode(raw).decode('ascii')}"
+
+
+def _embed_images(item: dict, page_dir: Path, sizes: list, errors: list[str]) -> None:
     for img in item.get("images", []):
         src = img.get("src", "")
         if is_https(src) or not _is_local_src(src):
             continue
-        path = page_dir / src
-        raw = path.read_bytes()
         mime = mimetypes.guess_type(src)[0] or ""
         if not mime.startswith("image/"):
             errors.append(f"{item['id']}：無法判斷圖片格式：{src}")
             continue
-        budget["total"] += len(raw)
-        if len(raw) > MAX_IMAGE:
-            errors.append(f"{item['id']}：圖片超過單張 5 MB：{src}")
-        img["src"] = f"data:{mime};base64,{base64.b64encode(raw).decode('ascii')}"
-        embedded = True
-    return embedded
+        img["src"] = _data_uri(src, mime, item["id"], page_dir, sizes, errors)
+    for shot in item.get("shots", []):
+        for key, src in shot_images(shot):
+            uri = _data_uri(src, SHOT_MIME[Path(src).suffix.lower()], item["id"], page_dir, sizes, errors)
+            if key.startswith("opt:"):
+                shot["options"][key[4:]] = uri
+            else:
+                shot[key] = uri
 
 
 def _check_snapshot_hashes(snap_dir: Path, new: dict, rnd: int) -> None:
@@ -90,32 +105,46 @@ def build_page(page_dir: Path, items_path: Path | None = None, out: Path | None 
 
     page_data = {"format": data["format"], "page": data["page"],
                  "groups": data.get("groups", []), "items": []}
-    budget = {"total": 0}
+    sizes = []
     errors = []
-    any_local = False
     for item in data["items"]:
         h = item_hash(item, page_dir)
         copy = json.loads(json.dumps(item))
         copy.pop("refs", None)
-        any_local |= _embed_images(copy, page_dir, budget, errors)
+        copy.pop("source", None)
+        _embed_images(copy, page_dir, sizes, errors)
         copy["hash"] = h
         page_data["items"].append(copy)
-    if budget["total"] > MAX_TOTAL:
-        errors.append("內嵌圖片合計超過 15 MB（Artifact 上限 16 MB）")
     if errors:
         raise BuildError(errors)
-    if any_local:
+    if sizes:
         warnings.append(PRIVACY)
 
     hashes = {i["id"]: i["hash"] for i in page_data["items"]}
     if snap_exists:
+        # 同一輪沿用快照的頁面：發出後即使模板改了，這一輪看到的頁面不變
         _check_snapshot_hashes(snap_dir, hashes, rnd)
+        html = (snap_dir / "review.html").read_bytes()
+    else:
+        template = TEMPLATE.read_text(encoding="utf-8")
+        if SLOT not in template:
+            raise BuildError(["template.html 缺少資料槽"])
+        payload = json.dumps(page_data, ensure_ascii=False).replace("<", "\\u003c")
+        html = template.replace(SLOT, payload, 1).encode("utf-8")
 
-    template = TEMPLATE.read_text(encoding="utf-8")
-    if SLOT not in template:
-        raise BuildError(["template.html 缺少資料槽"])
-    payload = json.dumps(page_data, ensure_ascii=False).replace("<", "\\u003c")
-    html = template.replace(SLOT, payload, 1).encode("utf-8")
+    if len(html) > HARD_LIMIT:
+        raise BuildError([f"頁面大小 {len(html) / MiB:.1f} MiB 超過 {HARD_LIMIT / MiB:g} MiB 上限；請分頁"])
+    delivery = "local" if len(html) > ARTIFACT_LIMIT else "any"
+    if delivery == "local":
+        warning = f"頁面超過 {ARTIFACT_LIMIT / MiB:g} MiB，只能用本機檔案，不可發布成 Artifact"
+        largest = sorted(sizes, key=lambda x: x[0], reverse=True)[:3]
+        if largest:
+            warning += "；最大的圖：" + "、".join(f"{iid} {src}（{n / MiB:.1f} MiB）" for n, iid, src in largest)
+        warnings.append(warning)
+    else:
+        https_ids = [i["id"] for i in data["items"] if any(is_https(img.get("src", "")) for img in i.get("images", []))]
+        if https_ids:
+            warnings.append(f"{', '.join(https_ids)}：images 的 https:// 外部圖片發布成 Artifact 時不會顯示，請改用本機檔案")
 
     targets = [(out, html)]
     if not snap_exists:
@@ -136,7 +165,8 @@ def build_page(page_dir: Path, items_path: Path | None = None, out: Path | None 
         for tmp, _ in tmps:
             if tmp.exists():
                 tmp.unlink()
-    return BuildResult(html_path=out, snapshot_dir=snap_dir, warnings=warnings)
+    return BuildResult(html_path=out, snapshot_dir=snap_dir, warnings=warnings,
+                       html_bytes=len(html), delivery=delivery)
 
 
 def main(argv=None) -> int:
@@ -155,6 +185,8 @@ def main(argv=None) -> int:
             print(f"錯誤：{line}", file=sys.stderr)
         return 1
     print(r.html_path)
+    how = "Artifact 或本機檔案" if r.delivery == "any" else "只能用本機檔案"
+    print(f"大小：{r.html_bytes / MiB:.1f} MiB；交付方式：{how}")
     for w in r.warnings:
         print(f"警告：{w}")
     return 0
