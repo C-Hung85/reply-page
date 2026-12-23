@@ -33,8 +33,6 @@ document.getElementById('go').onclick = () => {
     return;
   }
   document.body.dataset.clicked = '1';
-  let start = null;
-  const tick = t => { start ??= t; window.progress = t - start; requestAnimationFrame(tick); };
   const t0 = performance.now();
   const step = () => { window.progress = performance.now() - t0; requestAnimationFrame(step); };
   step();
@@ -48,6 +46,12 @@ if (q.has('sw')) navigator.serviceWorker.register('/sw.js').then(() => {
 # 1x1 紅色 PNG
 RED_PNG = base64.b64decode(
     "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAIAAACQd1PeAAAADElEQVR4nGP4z8AAAAMBAQDJ/pLvAAAAAElFTkSuQmCC")
+
+# 圖在視窗下方很遠處，不捲動就不會載入
+LAZY_PAGE = (b'<!doctype html><body style="margin:0"><div style="height:8000px"></div>'
+             b'<img loading="lazy" src="/slow.png" style="display:block;width:100px;height:100px">')
+DEST_PAGE = (b'<!doctype html><body style="margin:0;background:#fff">'
+             b'<img src="/slow.png?dest" style="display:block;width:100px;height:100px">')
 
 
 class Site:
@@ -79,6 +83,10 @@ class Site:
                     tall = query.get("tall", ["0"])[0]
                     self._send(200, "text/html; charset=utf-8",
                                (PAGE % {"color": color, "tall": tall}).encode("utf-8"))
+                elif parts.path == "/lazy":
+                    self._send(200, "text/html", LAZY_PAGE)
+                elif parts.path == "/dest":
+                    self._send(200, "text/html", DEST_PAGE)
                 elif parts.path == "/log":
                     site.logs.append({k: v[0] for k, v in query.items()})
                     self._send(200, "text/plain", b"ok")
@@ -203,11 +211,19 @@ def test_out_outside_folder(tmp_path, out):
     "http://example.com", "http://localhost.example.com", "http://127.0.0.2",
     "http://localhost@example.com", "http://user:pw@localhost", "http://example.com\\@localhost",
     "ftp://localhost", "localhost:5173", "file://server/share/a.html", "file:////server/share/a.html",
+    "file:\\\\server\\share\\a.html", "file:///\\\\server\\share\\a.html", "file:///%5C%5Cserver/share",
+    "file:////server/share", "file:///%2F%2Fserver/share", "file://localhost/%5C%5Cserver/share",
+    "http://localhost/a\\b",
 ])
 def test_non_local_url_rejected(tmp_path, url):
     assert "只接受本機網址" in errors_of(tmp_path, [shot()], sides={"after": url})
     assert "只接受本機網址" in errors_of(
         tmp_path, [shot()], sides={"after": "http://localhost"}, load_kwargs={"sides": {"after": url}})
+
+
+def test_path_cannot_make_file_url_remote(tmp_path):
+    for path in ("\\\\server\\share", "%5C%5Cserver/share"):
+        assert "只接受本機網址" in errors_of(tmp_path, [shot(path=path)], sides={"after": "file:///"})
 
 
 def test_path_cannot_change_host(tmp_path):
@@ -218,6 +234,7 @@ def test_path_cannot_change_host(tmp_path):
 
 @pytest.mark.parametrize("url", [
     "http://127.0.0.1:5173", "http://localhost:5173", "http://[::1]:5173", "file:///D:/site/index.html",
+    "file:///C:/my%20site/index.html", "file:///C:/%E7%B6%B2%E9%A0%81/index.html", "file:///C:/網 頁/index.html",
 ])
 def test_local_url_accepted(tmp_path, url):
     job = shoot.load_job(write_job(tmp_path, [shot(path="#1")], sides={"after": url}))
@@ -333,6 +350,24 @@ def test_waits_for_image_loaded_after_step(site, tmp_path, browser_page, extra):
                      sides=one_side(site))
     run(path)
     assert is_color(inspect(browser_page, tmp_path / "shots/r1/x/a.before.webp", 300, 200)[2], (255, 0, 0))
+
+
+@pytest.mark.page
+def test_full_page_loads_lazy_image_below_viewport(site, tmp_path, browser_page):
+    run(write_job(tmp_path, [shot(path="/lazy", viewport=(400, 300), scale=1, full_page=True)],
+                  sides=one_side(site)))
+    rgb = inspect(browser_page, tmp_path / "shots/r1/x/a.before.webp", 50, 8050)[2]
+    assert is_color(rgb, (255, 0, 0))
+
+
+@pytest.mark.page
+def test_settles_again_after_navigation(site, tmp_path, browser_page):
+    # 最後一次等圖片期間換頁：新頁面的圖也要等到
+    leave = ("document.body.insertAdjacentHTML('beforeend', '<img src=/slow.png?here>');"
+             "setTimeout(() => { location.href = '/dest'; }, 300)")
+    run(write_job(tmp_path, [shot(scale=1, eval=leave)], sides=one_side(site)))
+    rgb = inspect(browser_page, tmp_path / "shots/r1/x/a.before.webp", 50, 50)[2]
+    assert is_color(rgb, (255, 0, 0))
 
 
 @pytest.mark.page

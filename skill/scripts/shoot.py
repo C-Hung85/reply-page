@@ -13,7 +13,7 @@ import time
 from dataclasses import dataclass
 from datetime import datetime, timedelta
 from pathlib import Path
-from urllib.parse import urlsplit
+from urllib.parse import unquote, urlsplit
 
 sys.path.insert(0, str(Path(__file__).parent))
 
@@ -83,16 +83,17 @@ class ShootResult:
 
 def _url_allowed(url: str) -> bool:
     """只接受本機的 http(s) 與 file://，不接受帳號密碼。"""
-    if any(ord(c) < 32 for c in url):
+    # 瀏覽器把 \ 當成 /，與 urlsplit 的切法不同
+    if "\\" in url or any(ord(c) < 32 for c in url):
         return False
     try:
         parts = urlsplit(url)
         if parts.scheme == "file":
-            # netloc 或開頭的 // 會變成網路芳鄰路徑
-            return parts.netloc in ("", "localhost") and not parts.path.startswith("//")
+            # netloc 或開頭的 //（含百分比編碼與 \）會變成網路芳鄰路徑
+            path = unquote(parts.path)
+            return parts.netloc in ("", "localhost") and "\\" not in path and not path.startswith("//")
         parts.port  # 連接埠不是數字時丟 ValueError
-        # 瀏覽器把 \ 當成 /，與 urlsplit 的切法不同
-        return (parts.scheme in ("http", "https") and "\\" not in url and "@" not in parts.netloc
+        return (parts.scheme in ("http", "https") and "@" not in parts.netloc
                 and parts.hostname in LOCAL_HOSTS)
     except ValueError:
         return False
@@ -260,19 +261,33 @@ def _first_line(e: Exception) -> str:
     return (str(e).strip().splitlines() or [type(e).__name__])[0]
 
 
-def _run_in_page(page, code: str, arg=None) -> None:
-    """在頁面執行 code（可回傳 promise），最多等 TIMEOUT_MS。"""
-    page.evaluate(_START, [code, arg])
+def _run_in_page(page, code: str, arg=None, rerun_after_navigation: bool = False) -> None:
+    """在頁面執行 code（可回傳 promise），最多等 TIMEOUT_MS。
+
+    中途換頁時工作隨舊頁面消失：rerun_after_navigation 為真就等新頁面載入後重跑（共用同一個時限），否則視為完成。
+    """
     deadline = time.monotonic() + TIMEOUT_MS / 1000
+    timeout = _Fail(f"逾時（{TIMEOUT_MS / 1000:g} 秒）")
     while True:
-        # 狀態不見代表頁面已換頁
-        state = page.evaluate("() => window.__shoot || {done: true, error: null}")
-        if state["done"]:
+        if rerun_after_navigation:
+            # timeout=0 代表不設限，所以至少給 1 毫秒
+            page.wait_for_load_state(timeout=max(1, (deadline - time.monotonic()) * 1000))
+        try:
+            page.evaluate(_START, [code, arg])
+            # 狀態不見代表頁面已換頁
+            while (state := page.evaluate("() => window.__shoot || null")) and not state["done"]:
+                if time.monotonic() > deadline:
+                    raise timeout
+                page.wait_for_timeout(20)
+        except Exception as e:
+            if "Execution context was destroyed" not in str(e):
+                raise
+            state = None
+        if state or not rerun_after_navigation:
             break
         if time.monotonic() > deadline:
-            raise _Fail(f"逾時（{TIMEOUT_MS / 1000:g} 秒）")
-        page.wait_for_timeout(20)
-    if state["error"]:
+            raise timeout
+    if state and state["error"]:
         raise _Fail(state["error"])
 
 
@@ -299,7 +314,7 @@ def _capture(page, spec: dict, stage: list[str]) -> bytes:
         stage[0] = f"wait_for（{spec['wait_for']}）"
         page.locator(spec["wait_for"]).first.wait_for()
     stage[0] = "等字型與圖片"
-    _run_in_page(page, _SETTLE, settle)
+    _run_in_page(page, _SETTLE, settle, rerun_after_navigation=True)
     for step in spec["steps"]:
         if "click" in step:
             stage[0] = f"click（{step['click']}）"
@@ -317,7 +332,7 @@ def _capture(page, spec: dict, stage: list[str]) -> bytes:
         stage[0] = "eval"
         _run_in_page(page, spec["eval"])
     stage[0] = "等字型與圖片"
-    _run_in_page(page, _SETTLE, settle)
+    _run_in_page(page, _SETTLE, settle, rerun_after_navigation=True)
 
     stage[0] = "截圖"
     check_url()
