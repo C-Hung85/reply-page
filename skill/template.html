@@ -535,7 +535,7 @@ summary { cursor: pointer; min-height: 32px; padding: 4px 0; }
       // 沒有長圖而原始寬度相同：照最高的那張等比例縮小，各版本一樣寬
       // 上限包含上下邊框，邊框不跟著縮放
       var edge = 2 * parseFloat(getComputedStyle(im).borderTopWidth);
-      im.style.maxHeight = !long && sameWidth && tallest > SHOT_HEIGHT
+      im.style.maxHeight = !long && sameWidth && tallest + edge > SHOT_HEIGHT
         ? edge + (SHOT_HEIGHT - edge) * im.naturalHeight / tallest + "px" : "";
       if (!long) return;
       // 原始寬度小的是手機畫面，不拉滿卡片寬度

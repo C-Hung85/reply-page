@@ -349,35 +349,81 @@ def _moved(located: dict) -> set[str]:
     return {path for path, (_, fits) in located.items() if not fits}
 
 
-def _misplaced(top: Path, located: list[dict], saved: dict) -> list[str]:
+def _edited(content: bytes, located: list[tuple]) -> bytes | None:
+    """照原檔行號改好的內容，換行一律是 LF；行號對不上時回傳 None。located 是同一個檔案的各份 (各段修改, _)。"""
+    lines = _lines(content)
+    hunks = [h for some, _ in located for h in some]
+    if not _fits(hunks, lines):
+        return None
+    edits = []
+    for edit in itertools.chain(*(h.edits for h in hunks)):
+        if edit not in edits:   # 兩個項目新增同一個檔案、內容相同
+            edits.append(edit)
+    for start, end, added in sorted(edits, key=lambda e: e[:2], reverse=True):
+        lines[start:end] = [_lf(x) for x in added]
+    return b"".join(lines)
+
+
+def _misplaced(top: Path, located: list[dict], saved: dict, checked: list[str]) -> list[str]:
     """套用後，內容和照原檔行號算出的不同的檔案。saved 是套用前的 _read_files；行號對不上的檔案不比。
 
     git 寫檔時可能改寫別的行（ident）或轉換編碼，所以套用前後用同一種看法比對，有一種相同就算對。
+    checked：編碼設定變了、已由 _wrong_encoding 比對過的檔案，套用前後不能用同一種看法比，略過。
     """
     out = []
     for path in dict.fromkeys(itertools.chain(*located)):
         found = [entry[path] for entry in located if path in entry]
-        if not all(fits for _, fits in found):
+        if path in checked or not all(fits for _, fits in found):
             continue
-        hunks = [h for some, _ in found for h in some]
-        edits = []
-        for edit in itertools.chain(*(h.edits for h in hunks)):
-            if edit not in edits:   # 兩個項目新增同一個檔案、內容相同
-                edits.append(edit)
-        edits.sort(key=lambda e: e[:2], reverse=True)
         old = saved[path][0] if saved[path] else b""
         new = (top / path).read_bytes() if (top / path).is_file() else b""
         for view in _VIEWS:
-            lines = _lines(view(top, path, old))
-            if not _fits(hunks, lines):
-                continue
-            for start, end, added in edits:
-                lines[start:end] = [_lf(x) for x in added]
-            if b"".join(lines) == _lf(view(top, path, new)):
+            expected = _edited(view(top, path, old), found)
+            if expected is not None and expected == _lf(view(top, path, new)):
                 break
         else:
             out.append(path)
     return out
+
+
+def _encodings(top: Path, paths: list[str]) -> dict[str, str]:
+    """各檔案目前的編碼設定（.gitattributes 的 working-tree-encoding）。"""
+    out = {}
+    for chunk in _chunks(paths):
+        fields = _git(top, "check-attr", "-z", "working-tree-encoding", "--", *chunk).split("\0")
+        out.update(zip(fields[::3], fields[2::3]))
+    return out
+
+
+def _before_encoding_change(top: Path, located: list[dict], saved: dict) -> dict[str, tuple]:
+    """修改檔動到 .gitattributes 時，套用前先記下 {路徑: (編碼設定, git 眼中的內容)}；沒有動到時是空的。
+
+    套用後 git 只認得新的設定，讀不出舊檔案原本的內容。
+    """
+    if not any(rel.rsplit("/", 1)[-1].lower() == ".gitattributes" for rel in saved):
+        return {}
+    paths = list(dict.fromkeys(itertools.chain(*located)))
+    return {rel: (encoding, _clean(top, rel, saved[rel][0]) if saved[rel] else b"")
+            for rel, encoding in _encodings(top, paths).items()}
+
+
+def _wrong_encoding(top: Path, located: list[dict], before: dict) -> tuple[list[str], list[str]]:
+    """編碼設定變了的檔案，分成 (磁碟內容不符合新設定的, 符合的)。before 是 _before_encoding_change 的結果。
+
+    git apply 寫檔時不會把內容轉成新的編碼。
+    """
+    wrong, right = [], []
+    for rel, encoding in _encodings(top, list(before)).items():
+        old_encoding, old = before[rel]
+        if encoding == old_encoding:
+            continue
+        expected = _edited(old, [entry[rel] for entry in located if rel in entry])
+        try:
+            new = _clean(top, rel, (top / rel).read_bytes()) if (top / rel).is_file() else b""
+        except SourceError:   # 內容不是新設定的編碼，git 讀不了
+            new = None
+        (right if new is not None and _lf(new) == expected else wrong).append(rel)
+    return wrong, right
 
 
 def _collide(a: _Hunk, b: _Hunk) -> bool:
@@ -855,17 +901,21 @@ def apply(page_dir: Path, round_: int, repo: Path, only: list[str] = ()) -> list
 
     # git apply 寫入中途失敗（例如檔案被其他程式占用）時不會自行復原，所以先留底
     saved = _read_files(top, list(dict.fromkeys(p for _, _, paths in patches for p in paths)))
+    before = _before_encoding_change(top, located, saved)
     new_dirs = sorted({d for rel in saved for d in _parents(rel) if not (top / d).is_dir()})
     backup = _write_backup(gitdir, saved)
     try:
         r = _run(top, [*_APPLY, "-"], data)
-        misplaced = [] if r.returncode else _misplaced(top, located, saved)
+        wrong, misplaced = [], []
+        if r.returncode == 0:
+            wrong, right = _wrong_encoding(top, located, before)
+            misplaced = [] if wrong else _misplaced(top, located, saved, right)
     except BaseException:
         message = _roll_back(top, saved, new_dirs, backup)
         if message:
             print(message, file=sys.stderr)
         raise
-    if r.returncode == 0 and not misplaced:
+    if r.returncode == 0 and not wrong and not misplaced:
         _remove_backup(backup, applied=True)
         return [iid for iid, _, _ in patches]
 
@@ -873,6 +923,10 @@ def apply(page_dir: Path, round_: int, repo: Path, only: list[str] = ()) -> list
     message = _roll_back(top, saved, new_dirs, backup)
     if message:
         raise SourceError(f"{message}\n{stderr}")
+    if wrong:
+        raise SourceError(f"沒有套用任何修改：修改檔換了這些檔案的編碼設定（.gitattributes），"
+                          f"但 git 不會跟著轉換檔案內容，已還原：{'、'.join(wrong)}\n"
+                          "請先在 repo 換好編碼設定並轉換檔案、提交，再用目前的原始碼重做修改檔與截圖，列入下一輪")
     if misplaced:
         raise SourceError(f"沒有套用任何修改：git 放的位置和修改檔的行號不同，已還原：{'、'.join(misplaced)}")
     conflicts = _unfit(top, patches)

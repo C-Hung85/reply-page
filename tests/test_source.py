@@ -15,8 +15,8 @@ import source
 from rp_items import load_items, validate_items
 from shots_helpers import add_shots, documented_patch, documented_restore
 from source_helpers import _isolated_git, _template, page, repo, repo_autocrlf  # noqa: F401
-from source_helpers import (APPROVED, CJK, LINES, backups, decide, edit, git, hunk_patch, make_items,
-                            make_patch, patch_line, prepare, results, stamp_output, state, write)
+from source_helpers import (APPROVED, CJK, LINES, backups, commit_file, decide, edit, git, hunk_patch,
+                            make_items, make_patch, patch_line, prepare, results, stamp_output, state, write)
 
 
 def test_stamp_fills_hashes_and_is_stable(repo, tmp_page):
@@ -796,6 +796,99 @@ def test_misplaced_edit_in_a_converted_file_is_rolled_back(repo, page, monkeypat
     with pytest.raises(source.SourceError, match="沒有套用任何修改.*位置.*c.txt"):
         source.apply(page, 1, repo)
     assert state(repo) == before and backups(repo) == []
+
+
+# ---- 修改同時換掉檔案的編碼設定 ----
+
+def encoding_change(repo, attributes, added):
+    """c.txt 存成 BIG5。回傳兩份修改：把 .gitattributes 換成 attributes；在 c.txt 第 5 行後加入 added。"""
+    base, _, _ = converted_file(repo, "big5")
+    return (hunk_patch(".gitattributes", ["c.txt working-tree-encoding=BIG5\n"], [(0, 1, [attributes])]),
+            hunk_patch("c.txt", base, [(5, 5, [added])]))
+
+
+@pytest.mark.parametrize("added", ["ascii\n", "新增二\n"], ids=["ascii", "cjk"])
+@pytest.mark.parametrize("attributes", ["# none\n", "c.txt working-tree-encoding=SHIFT_JIS\n"], ids=["removed", "replaced"])
+def test_edit_that_also_changes_the_encoding_is_refused_with_the_reason(repo, page, attributes, added):
+    prepare(repo, page, {"a-1": {"after": b"".join(encoding_change(repo, attributes, added))}}, {"a-1": APPROVED})
+    before = state(repo)
+    with pytest.raises(source.SourceError, match="沒有套用任何修改.*編碼設定.*c.txt") as e:
+        source.apply(page, 1, repo)
+    assert "行號" not in str(e.value) and "衝突" not in str(e.value)
+    assert state(repo) == before and backups(repo) == []
+
+
+def test_encoding_change_in_another_item_is_refused(repo, page):
+    first, second = encoding_change(repo, "# none\n", "ascii\n")
+    prepare(repo, page, {"a-1": {"after": first}, "a-2": {"after": second}}, {"a-1": APPROVED, "a-2": APPROVED})
+    before = state(repo)
+    with pytest.raises(source.SourceError, match="編碼設定.*c.txt"):
+        source.apply(page, 1, repo)
+    assert state(repo) == before and backups(repo) == []
+
+
+def test_file_kept_in_its_encoding_without_the_setting_is_applied(repo, page):
+    """拿掉編碼設定、檔案照舊存成 BIG5：修改檔裡就是 BIG5 的內容，套用結果和做修改的人看到的相同。"""
+    base, _, _ = converted_file(repo, "big5")
+    wanted = "".join([*base[:5], "新增二\n", *base[5:]]).encode("big5")
+
+    def change(r):
+        write(r, ".gitattributes", "# none\n")
+        write(r, "c.txt", wanted)
+
+    prepare(repo, page, {"a-1": {"after": make_patch(repo, change)}}, {"a-1": APPROVED})
+    assert source.apply(page, 1, repo) == ["a-1"]
+    assert (repo / "c.txt").read_bytes() == wanted
+
+
+def test_encoding_change_with_the_whole_text_replaced_is_applied(repo, page):
+    """舊內容不是新設定的編碼，git 用新設定讀不了；套用後的內容符合新設定，仍然要接受。"""
+    write(repo, ".gitattributes", "c.txt working-tree-encoding=BIG5\n")
+    commit_file(repo, "c.txt", "新增\n".encode("big5"))
+    attributes = hunk_patch(".gitattributes", ["c.txt working-tree-encoding=BIG5\n"],
+                            [(0, 1, ["c.txt working-tree-encoding=SHIFT_JIS\n"])])
+    patch = attributes + hunk_patch("c.txt", ["新增\n"], [(0, 1, ["ascii\n"])])
+    prepare(repo, page, {"a-1": {"after": patch}}, {"a-1": APPROVED})
+    assert source.apply(page, 1, repo) == ["a-1"]
+    assert (repo / "c.txt").read_bytes() == b"ascii\n"
+
+
+def test_new_file_with_its_encoding_setting_is_never_left_in_the_wrong_encoding(repo, page):
+    def change(r):
+        write(r, ".gitattributes", "n.txt working-tree-encoding=BIG5\n")
+        write(r, "n.txt", "新增\n".encode("big5"))
+
+    prepare(repo, page, {"a-1": {"after": make_patch(repo, change)}}, {"a-1": APPROVED})
+    before = state(repo)
+    try:
+        source.apply(page, 1, repo)
+    except source.SourceError as e:
+        assert re.search("沒有套用任何修改.*編碼設定.*n.txt", str(e))
+        assert state(repo) == before
+    else:
+        assert (repo / "n.txt").read_bytes() == "新增\n".encode("big5")
+    assert backups(repo) == []
+
+
+@pytest.mark.parametrize("attributes", ["c.txt working-tree-encoding=BIG5\n*.css text\n", "* text=auto eol=lf\n"],
+                         ids=["same-encoding", "line-endings"])
+def test_other_attribute_changes_are_applied(repo, page, attributes):
+    rel = "c.txt" if "BIG5" in attributes else "app.txt"
+    base, encoding = (converted_file(repo, "big5")[0], "big5") if rel == "c.txt" else (LINES, "utf-8")
+    patch = make_patch(repo, lambda r: write(r, ".gitattributes", attributes))
+    prepare(repo, page, {"a-1": {"after": patch + hunk_patch(rel, base, [(5, 5, ["新增\n"])])}}, {"a-1": APPROVED})
+    assert source.apply(page, 1, repo) == ["a-1"]
+    assert (repo / rel).read_bytes() == "".join([*base[:5], "新增\n", *base[5:]]).encode(encoding)
+
+
+def test_encoding_change_of_a_plain_ascii_file_is_applied(repo, page):
+    write(repo, ".gitattributes", "app.txt working-tree-encoding=BIG5\n")
+    git(repo, "add", "-A")
+    git(repo, "commit", "-qm", "attributes")
+    patch = make_patch(repo, lambda r: write(r, ".gitattributes", "# none\n"))
+    prepare(repo, page, {"a-1": {"after": patch + patch_line(repo, 3)}}, {"a-1": APPROVED})
+    assert source.apply(page, 1, repo) == ["a-1"]
+    assert b"line 3 changed\n" in (repo / "app.txt").read_bytes()
 
 
 def test_file_with_a_clean_filter_is_compared_as_git_sees_it(repo, page):

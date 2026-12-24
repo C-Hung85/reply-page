@@ -577,7 +577,9 @@ def test_versions_of_a_view_share_width_and_position(browser_page, make, before,
     assert all(abs(x - y) <= .2 for x, y in zip(*places)), places
 
 
-@pytest.mark.parametrize("before, after", [((390, 844), (390, 300)), ((1280, 1200), (1280, 400))])
+@pytest.mark.parametrize("before, after", [((390, 844), (390, 300)), ((1280, 1200), (1280, 400)),
+                                           ((390, 420), (390, 300)), ((390, 419), (390, 300)),   # 加上邊框才超過上限
+                                           ((390, 418), (390, 300))])
 def test_very_different_heights_share_width_on_desktop(browser_page, make, before, after):
     p = browser_page
     make([approve()], {"p-1": {}}, tweak=stacked, files={**after_image(before, "before"), **after_image(after)})
