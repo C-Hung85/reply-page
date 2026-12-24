@@ -1,150 +1,22 @@
-"""source.py：修改檔的指紋計算、核對與套用。git repo 都建在 tmp 目錄。"""
+"""source.py：修改檔的指紋計算、核對與套用。"""
 import hashlib
 import itertools
 import json
 import os
-import random
+import re
 import shutil
 import subprocess
+import sys
+from types import SimpleNamespace
 
 import pytest
 
 import source
 from rp_items import load_items, validate_items
 from shots_helpers import add_shots, documented_patch, documented_restore
-
-CJK = "樣式 資料夾/主頁 版面.css"
-LINES = [f"line {n}\n" for n in range(1, 31)]
-
-
-def git(repo, *args) -> bytes:
-    return subprocess.run(["git", "-C", str(repo), *args], check=True, capture_output=True).stdout
-
-
-def write(repo, rel, content):
-    path = repo / rel
-    path.parent.mkdir(parents=True, exist_ok=True)
-    path.write_bytes(content.encode("utf-8") if isinstance(content, str) else content)
-
-
-def edit(repo, rel, old, new):
-    data = (repo / rel).read_bytes()
-    assert old.encode() in data
-    (repo / rel).write_bytes(data.replace(old.encode(), new.encode(), 1))
-
-
-def make_patch(repo, change) -> bytes:
-    """套用 change 後取出 git diff，再把工作目錄還原。"""
-    change(repo)
-    git(repo, "add", "-A")
-    patch = git(repo, "diff", "--cached", "--binary", "--no-renames")
-    git(repo, "reset", "-q", "--hard")
-    git(repo, "clean", "-qfd")
-    return patch
-
-
-def state(repo):
-    """工作目錄每個檔案的位元組與每個資料夾（值為 None），加上 git status。"""
-    files = {p.relative_to(repo).as_posix(): p.read_bytes() if p.is_file() else None
-             for p in repo.rglob("*") if p.relative_to(repo).parts[0] != ".git"}
-    return files, git(repo, "status", "--porcelain")
-
-
-@pytest.fixture(autouse=True)
-def _isolated_git(monkeypatch):
-    """測試不受使用者的 git 設定影響。"""
-    if shutil.which("git") is None:
-        pytest.skip("找不到 git（PATH 上沒有），略過 source.py 的測試")
-    monkeypatch.setenv("GIT_CONFIG_GLOBAL", os.devnull)
-    monkeypatch.setenv("GIT_CONFIG_NOSYSTEM", "1")
-
-
-@pytest.fixture(scope="module")
-def _template(tmp_path_factory):
-    """建一次 repo，各測試複製使用。"""
-    if shutil.which("git") is None:
-        pytest.skip("找不到 git（PATH 上沒有），略過 source.py 的測試")
-    repo = tmp_path_factory.mktemp("template") / "repo"
-    repo.mkdir()
-    git(repo, "init", "-q")
-    for key, value in (("user.name", "tester"), ("user.email", "tester@example.invalid"),
-                       ("core.autocrlf", "false")):
-        git(repo, "config", key, value)
-    write(repo, "app.txt", "".join(LINES))
-    write(repo, "other.txt", "other\n")
-    write(repo, "old.txt", "to be removed\n")
-    write(repo, "bin.dat", bytes(range(256)))
-    write(repo, CJK, "a {\n  color: red;\n}\n")
-    git(repo, "add", "-A")
-    git(repo, "commit", "-qm", "base")
-    return repo
-
-
-@pytest.fixture
-def repo(_template, tmp_path):
-    return shutil.copytree(_template, tmp_path / "repo")
-
-
-@pytest.fixture
-def repo_autocrlf(repo):
-    git(repo, "config", "core.autocrlf", "true")
-    for rel in ("app.txt", CJK):
-        (repo / rel).unlink()
-        git(repo, "checkout", "--", rel)
-        assert b"\r\n" in (repo / rel).read_bytes()
-    return repo
-
-
-@pytest.fixture
-def page(tmp_path):
-    path = tmp_path / "page"
-    path.mkdir()
-    return path
-
-
-def make_items(page, spec):
-    """spec：{項目 id: {版本鍵: 修改檔位元組或 None}}。鍵只有 after 的是 approve 項。"""
-    items = []
-    for iid, variants in spec.items():
-        sources = {}
-        for key, content in variants.items():
-            if content is None:
-                sources[key] = None
-                continue
-            rel = f"proposals/r1/{iid}.{key}.patch"
-            write(page, rel, content)
-            sources[key] = {"patch": rel}
-        items.append({"id": iid, "type": "approve" if set(variants) == {"after"} else "choose",
-                      "source": sources})
-    items.append({"id": "text-only", "type": "approve"})
-    data = {"format": "reply-page/2", "page": {"id": "p", "title": "t", "round": 1}, "items": items}
-    write(page, "items.json", json.dumps(data, ensure_ascii=False))
-
-
-def decide(page, decisions):
-    """存成第 1 輪快照，並寫入決定紀錄。decisions：{id: (status, choice[, 備註清單])}。"""
-    write(page, "rounds/r1/items.json", (page / "items.json").read_bytes())
-    items = {iid: {"status": s, "choice": c, "notes": [{"by": "甲", "note": n} for n in (rest[0] if rest else [])]}
-             for iid, (s, c, *rest) in decisions.items()}
-    items.setdefault("text-only", {"status": "approved", "choice": "approve"})
-    write(page, "decisions-r1.json", json.dumps({"format": "reply-page/1", "round": 1, "items": items}))
-
-
-APPROVED = ("approved", "approve")
-
-
-def prepare(repo, page, spec, decisions):
-    make_items(page, spec)
-    source.stamp(page, repo)
-    decide(page, decisions)
-
-
-def results(page, repo):
-    return [(c.item, c.variant, c.result) for c in source.check(page, 1, repo)]
-
-
-def patch_line(repo, n, text="changed"):
-    return make_patch(repo, lambda r: edit(r, "app.txt", f"line {n}\n", f"line {n} {text}\n"))
+from source_helpers import _isolated_git, _template, page, repo, repo_autocrlf  # noqa: F401
+from source_helpers import (APPROVED, CJK, LINES, backups, decide, edit, git, hunk_patch, make_items,
+                            make_patch, patch_line, prepare, results, stamp_output, state, write)
 
 
 def test_stamp_fills_hashes_and_is_stable(repo, tmp_page):
@@ -366,10 +238,6 @@ def test_apply_only_unknown_or_ineligible(repo, page, bad):
     assert state(repo) == before
 
 
-def backups(repo):
-    return list((repo / ".git").glob("reply-page-backup-*"))
-
-
 def prepare_dirty(repo, page):
     """一項修改，涉及有未 commit 內容的檔案、未追蹤的檔案、新資料夾與刪除。"""
     write(repo, "app.txt", "".join(LINES) + "uncommitted line\n")
@@ -399,7 +267,7 @@ def half_apply(monkeypatch, repo, outcome):
     """讓正式的 git apply 只做一半，然後回傳失敗（outcome 為 None）或丟出 outcome。"""
     real = source._run
 
-    def fake(cwd, args, data=None):
+    def fake(cwd, args, data=None, **kwargs):
         if args[0] == "apply" and "--check" not in args and data is not None:
             (repo / "app.txt").write_bytes(b"half\n")
             (repo / "notes.txt").write_bytes(b"half\n")
@@ -408,7 +276,7 @@ def half_apply(monkeypatch, repo, outcome):
             if outcome is not None:
                 raise outcome
             return subprocess.CompletedProcess(args, 128, b"", b"error: unable to write")
-        return real(cwd, args, data)
+        return real(cwd, args, data, **kwargs)
 
     monkeypatch.setattr(source, "_run", fake)
 
@@ -439,10 +307,10 @@ def test_apply_success_removes_backup(repo, page, monkeypatch):
     seen = []
     real = source._run
 
-    def spy(cwd, args, data=None):
+    def spy(cwd, args, data=None, **kwargs):
         if args[0] == "apply" and "--check" not in args and data is not None:
             seen.extend(backups(repo))
-        return real(cwd, args, data)
+        return real(cwd, args, data, **kwargs)
 
     monkeypatch.setattr(source, "_run", spy)
     assert source.apply(page, 1, repo) == ["a-1"]
@@ -502,6 +370,124 @@ def test_apply_stops_on_leftover_backup(repo, page):
         source.apply(page, 1, repo)
     assert state(repo) == before
     assert leftover.is_dir()
+
+
+def refuse_unlink(monkeypatch, name):
+    """備份資料夾裡的這個檔案刪不掉（例如被其他程式開著）。"""
+    real = os.unlink
+
+    def unlink(path, *args, **kwargs):
+        if os.path.basename(path) == name and "reply-page-backup-" in str(path):
+            raise PermissionError(13, "in use", str(path))
+        return real(path, *args, **kwargs)
+
+    monkeypatch.setattr(os, "unlink", unlink)
+
+
+@pytest.mark.parametrize("stuck", ["0", "manifest.json"])
+def test_finished_apply_with_leftover_backup_is_not_restored(repo, page, monkeypatch, capsys, stuck):
+    prepare(repo, page, {"a-1": {"after": patch_line(repo, 3)}}, {"a-1": APPROVED})
+    refuse_unlink(monkeypatch, stuck)
+    assert source.apply(page, 1, repo) == ["a-1"]
+    monkeypatch.undo()
+    [backup] = backups(repo)
+    warning = capsys.readouterr().err
+    assert "修改已經全部套用" in warning and str(backup.resolve()) in warning
+    after = state(repo)
+    with pytest.raises(source.SourceError) as e:
+        source.apply(page, 1, repo)
+    message = str(e.value)
+    assert backup.name in message and "已經全部套用" in message and "只需要刪除" in message
+    assert "還原檔案" not in message and "只套用了一部分" not in message
+    assert state(repo) == after
+
+
+def test_cleaning_interrupted_after_finished_apply(repo, page, monkeypatch):
+    prepare(repo, page, {"a-1": {"after": patch_line(repo, 3)}}, {"a-1": APPROVED})
+    real = os.unlink
+
+    def unlink(path, *args, **kwargs):
+        if "reply-page-backup-" in str(path):
+            raise KeyboardInterrupt
+        return real(path, *args, **kwargs)
+
+    monkeypatch.setattr(os, "unlink", unlink)
+    with pytest.raises(KeyboardInterrupt):
+        source.apply(page, 1, repo)
+    monkeypatch.undo()
+    assert b"line 3 changed" in (repo / "app.txt").read_bytes()
+    with pytest.raises(source.SourceError, match="已經全部套用.*只需要刪除"):
+        source.apply(page, 1, repo)
+
+
+def test_finished_and_unfinished_leftovers_are_told_apart(repo, page, monkeypatch):
+    prepare(repo, page, {"a-1": {"after": patch_line(repo, 3)}}, {"a-1": APPROVED})
+    refuse_unlink(monkeypatch, "0")
+    source.apply(page, 1, repo)
+    monkeypatch.undo()
+    [finished] = backups(repo)
+    unfinished = repo / ".git" / "reply-page-backup-20000101-000000-x"
+    unfinished.mkdir()
+    write(unfinished, "manifest.json", '{"files": {}}')
+    with pytest.raises(source.SourceError) as e:
+        source.apply(page, 1, repo)
+    partial, done = [next(line for line in str(e.value).split("\n") if name in line)
+                     for name in (unfinished.name, finished.name)]
+    assert "發現之前套用留下的備份" in partial and finished.name not in partial
+    assert "已經全部套用" in done and unfinished.name not in done
+
+
+@pytest.mark.parametrize("left", [[], ["0"]], ids=["empty", "copies-only"])
+def test_leftover_without_manifest_has_nothing_to_restore(repo, page, left):
+    """還沒寫完備份，或刪除備份時中斷。"""
+    prepare(repo, page, {"a-1": {"after": patch_line(repo, 3)}}, {"a-1": APPROVED})
+    leftover = repo / ".git" / "reply-page-backup-20000101-000000-x"
+    leftover.mkdir()
+    for name in left:
+        write(leftover, name, "copy")
+    with pytest.raises(source.SourceError) as e:
+        source.apply(page, 1, repo)
+    message = str(e.value)
+    assert leftover.name in message and "沒有可以還原的備份" in message and "刪除" in message
+    assert "manifest.json" not in message and "只套用了一部分" not in message
+    leftover_files = sorted(p.name for p in leftover.iterdir())
+    assert leftover_files == left
+
+
+@pytest.mark.parametrize("applied", [True, False])
+def test_every_step_of_cleaning_leaves_a_truthful_state(repo, monkeypatch, applied):
+    """刪除備份的每一步之後中斷，留下的狀態都不會要人還原。"""
+    gitdir = repo / ".git"
+    real_unlink, real_rmdir = os.unlink, os.rmdir
+    for steps in itertools.count():
+        backup = source._write_backup(gitdir, {"app.txt": (b"old", 0o644), "other.txt": (b"old", 0o644)})
+        left = [steps]
+
+        def step(real):
+            def run(path, *args, **kwargs):
+                if "reply-page-backup-" in str(path):
+                    if not left[0]:
+                        raise KeyboardInterrupt
+                    left[0] -= 1
+                return real(path, *args, **kwargs)
+            return run
+
+        monkeypatch.setattr(os, "unlink", step(real_unlink))
+        monkeypatch.setattr(os, "rmdir", step(real_rmdir))
+        try:
+            source._remove_backup(backup, applied)
+            break
+        except KeyboardInterrupt:
+            pass
+        finally:
+            monkeypatch.undo()
+        message = source._leftover_message(gitdir)
+        if applied or steps:
+            assert "只套用了一部分" not in message, (steps, message)
+        if applied and list(backup.iterdir()):
+            assert "已經全部套用" in message, (steps, message)
+        shutil.rmtree(backup)
+    assert steps == (5 if applied else 4) and backups(repo) == []
 
 
 def test_backup_lives_in_worktree_git_dir(repo, page, tmp_path):
@@ -575,6 +561,253 @@ def test_symlink_in_touched_path_refused(repo, page, monkeypatch, linked):
         with pytest.raises(source.SourceError, match="a-1.*符號連結"):
             run()
     assert state(repo) == before
+
+
+# ---- 轉向別處的資料夾 ----
+
+def link_folder(link, target, kind):
+    if kind == "junction":
+        if sys.platform != "win32":
+            pytest.skip("junction 是 Windows 的功能")
+        import _winapi
+        _winapi.CreateJunction(str(target), str(link))
+    else:
+        try:
+            os.symlink(target, link, target_is_directory=True)
+        except OSError as e:
+            pytest.skip(f"這台電腦不能建立符號連結：{e}")
+
+
+@pytest.fixture
+def linked(tmp_path):
+    """建立資料夾連結，測試後只移除連結本身。"""
+    links = []
+
+    def _link(link, target, kind="junction"):
+        link_folder(link, target, kind)
+        links.append(link)
+        return link
+
+    yield _link
+    for link in links:
+        if os.path.lexists(link):
+            os.rmdir(link) if sys.platform == "win32" else os.unlink(link)
+
+
+@pytest.mark.parametrize("kind", ["junction", "symlink"])
+@pytest.mark.parametrize("rel, content", [("sub/x.txt", "x\n"), ("sub/deep/new.txt", None)], ids=["edit", "add"])
+def test_folder_redirected_outside_repo_is_refused(repo, page, tmp_path, linked, kind, rel, content):
+    outside = tmp_path / "outside"
+    outside.mkdir()
+    if content is None:
+        patch = make_patch(repo, lambda r: write(r, rel, "new\n"))
+    else:
+        write(repo, rel, content)
+        git(repo, "add", "-A")
+        git(repo, "commit", "-qm", "sub")
+        patch = hunk_patch(rel, [content], [(0, 1, ["changed\n"])])
+    prepare(repo, page, {"a-1": {"after": patch}}, {"a-1": APPROVED})
+    if content is not None:
+        (repo / "sub/x.txt").rename(outside / "x.txt")
+        (repo / "sub").rmdir()
+    linked(repo / "sub", outside, kind)
+    items = (page / "items.json").read_bytes()
+    for run in (lambda: source.stamp(page, repo), lambda: source.check(page, 1, repo),
+                lambda: source.apply(page, 1, repo)):
+        with pytest.raises(source.SourceError, match="a-1.*轉向別處的資料夾.*：sub$"):
+            run()
+    assert {p.name: p.read_bytes() for p in outside.iterdir()} == ({} if content is None else {"x.txt": b"x\n"})
+    assert (page / "items.json").read_bytes() == items and backups(repo) == []
+
+
+@pytest.mark.parametrize("kind", ["junction", "symlink"])
+def test_repo_below_a_linked_folder_works(repo, page, tmp_path, linked, kind):
+    alias = linked(tmp_path / "alias", tmp_path / "repo", kind)
+    prepare(alias, page, {"a-1": {"after": make_patch(repo, lambda r: edit(r, CJK, "red", "blue"))}},
+            {"a-1": APPROVED})
+    assert source.apply(page, 1, alias) == ["a-1"]
+    assert b"blue" in (repo / CJK).read_bytes()
+
+
+def test_reparse_point_that_does_not_redirect_is_accepted(repo, page, monkeypatch):
+    """雲端同步的檔案也是 reparse point，但內容就在原處。"""
+    real = os.lstat
+
+    def lstat(path, *args, **kwargs):
+        st = real(path, *args, **kwargs)
+        if not str(path).endswith("other.txt"):
+            return st
+        fields = {name: getattr(st, name) for name in dir(st) if name.startswith("st_")}
+        return SimpleNamespace(**{**fields, "st_file_attributes": 0x420, "st_reparse_tag": 0x9000001A})
+
+    monkeypatch.setattr(os, "lstat", lstat)
+    prepare(repo, page, {"a-1": {"after": hunk_patch("other.txt", ["other\n"], [(0, 1, ["OTHER\n"])])}},
+            {"a-1": APPROVED})
+    assert source.apply(page, 1, repo) == ["a-1"]
+
+
+# ---- 沒有上下文的修改 ----
+
+def restamp_by_hand(repo, page, patch):
+    """略過 stamp 的檢查，寫入正確的指紋並核准。"""
+    data = load_items(page / "items.json")
+    paths = source.patch_paths(page / "proposals/r1/a-1.after.patch", repo)
+    data["items"][0]["source"]["after"].update(patch_hash=hashlib.sha256(patch).hexdigest(),
+                                               base_hash=source.base_hash(paths, repo))
+    write(page, "items.json", json.dumps(data))
+    decide(page, {"a-1": APPROVED})
+
+
+def bare(repo, change):
+    change(repo)
+    patch = git(repo, "diff", "-U0", "HEAD")
+    git(repo, "checkout", "-q", "HEAD", "--", ".")
+    return patch
+
+
+@pytest.mark.parametrize("old, new", [
+    ("line 5\n", "line 5\nadded\n"),      # 在中間加入
+    ("line 30\n", "line 30\nadded\n"),    # 在檔尾加入
+    ("line 1\n", "added\nline 1\n"),      # 在檔頭加入
+], ids=["middle", "end", "top"])
+def test_insertion_without_context_is_refused(repo, page, old, new):
+    patch = bare(repo, lambda r: edit(r, "app.txt", old, new))
+    make_items(page, {"a-1": {"after": patch}})
+    before = state(repo)
+    with pytest.raises(source.SourceError) as e:
+        source.stamp(page, repo)
+    message = str(e.value)
+    assert "a-1" in message and "沒有上下文" in message and "app.txt" in message
+    assert source._DIFF_COMMAND in message
+    restamp_by_hand(repo, page, patch)
+    for run in (source.check, source.apply):
+        with pytest.raises(source.SourceError, match="a-1.*沒有上下文"):
+            run(page, 1, repo)
+    assert state(repo) == before
+
+
+def test_change_without_context_that_git_would_move_is_refused(repo, page):
+    """沒有上下文的刪除，git 只在檔尾找相同的內容。"""
+    write(repo, "r.css", "a {\n}\nb {\n}\n")
+    git(repo, "add", "-A")
+    git(repo, "commit", "-qm", "css")
+    make_items(page, {"a-1": {"after": bare(repo, lambda r: edit(r, "r.css", "a {\n}\n", "a {\n"))}})
+    with pytest.raises(source.SourceError, match="a-1.*沒有上下文"):
+        source.stamp(page, repo)
+
+
+def test_change_without_context_at_its_place_is_accepted(repo, page):
+    patch = bare(repo, lambda r: edit(r, "app.txt", "line 30\n", "line 30 changed\n"))
+    prepare(repo, page, {"a-1": {"after": patch}}, {"a-1": APPROVED})
+    assert source.apply(page, 1, repo) == ["a-1"]
+    assert (repo / "app.txt").read_bytes() == "".join(LINES).encode().replace(b"line 30\n", b"line 30 changed\n")
+
+
+def test_added_file_and_insertion_into_empty_file_are_accepted(repo, page):
+    write(repo, "empty.txt", "")
+    git(repo, "add", "-A")
+    git(repo, "commit", "-qm", "empty")
+
+    def change(r):
+        write(r, "empty.txt", "first\n")
+        write(r, "new.txt", "new\n")
+
+    prepare(repo, page, {"a-1": {"after": make_patch(repo, change)}}, {"a-1": APPROVED})
+    assert source.apply(page, 1, repo) == ["a-1"]
+    assert (repo / "empty.txt").read_bytes() == b"first\n" and (repo / "new.txt").read_bytes() == b"new\n"
+    write(repo, "empty.txt", "someone else\n")   # 原始碼後來改了：照樣回報，不當成修改檔的錯
+    assert results(page, repo) == [("a-1", "after", "source-changed")]
+
+
+# ---- 套用後核對 git 實際寫出的內容 ----
+
+def test_result_at_another_place_is_rolled_back(repo, page, monkeypatch):
+    prepare(repo, page, {"a-1": {"after": patch_line(repo, 3)}}, {"a-1": APPROVED})
+    before = state(repo)
+    real = source._run
+
+    def fake(cwd, args, data=None, **kwargs):
+        if args[0] == "apply" and "--check" not in args and data is not None:
+            edit(repo, "app.txt", "line 9\n", "line 3 changed\n")
+            return subprocess.CompletedProcess(args, 0, b"", b"")
+        return real(cwd, args, data, **kwargs)
+
+    monkeypatch.setattr(source, "_run", fake)
+    with pytest.raises(source.SourceError, match="沒有套用任何修改.*位置.*app.txt"):
+        source.apply(page, 1, repo)
+    assert state(repo) == before and backups(repo) == []
+
+
+# (.gitattributes 的設定, 磁碟上的編碼, 新加入的文字)
+CONVERTED = {"ident": ("ident", "utf-8", "added"), "big5": ("working-tree-encoding=BIG5", "big5", "新增"),
+             "shift-jis": ("working-tree-encoding=SHIFT_JIS", "shift_jis", "追加"),
+             "cp1252": ("working-tree-encoding=CP1252", "cp1252", "é")}
+
+
+def converted_file(repo, setting):
+    """提交一個 git 會轉換的檔案 c.txt（第一行會被轉換，其餘是 ASCII）；回傳各行與磁碟編碼、要加入的文字。"""
+    attribute, encoding, word = CONVERTED[setting]
+    base = ["$Id$\n" if setting == "ident" else f"{word}\n", *LINES]
+    write(repo, ".gitattributes", f"c.txt {attribute}\n")
+    write(repo, "c.txt", "".join(base).encode(encoding))
+    git(repo, "add", "-A")
+    git(repo, "commit", "-qm", "converted")
+    (repo / "c.txt").unlink()
+    git(repo, "checkout", "--", "c.txt")
+    assert (b"$Id: " in (repo / "c.txt").read_bytes()) == (setting == "ident")
+    return base, encoding, word
+
+
+def without_id(data):
+    return re.sub(rb"\$Id: \w+ \$", b"$Id$", data)
+
+
+@pytest.mark.parametrize("count", [1, 2], ids=["one-item", "two-items"])
+@pytest.mark.parametrize("setting", CONVERTED)
+def test_converted_file_is_applied(repo, page, setting, count):
+    base, encoding, word = converted_file(repo, setting)
+    edits = [(20, 21, [f"{word} 1\n"]), (5, 5, [f"{word} 2\n"])][:count]
+    spec = {f"a-{n}": {"after": hunk_patch("c.txt", base, [e])} for n, e in enumerate(edits, 1)}
+    prepare(repo, page, spec, dict.fromkeys(spec, APPROVED))
+    assert source.apply(page, 1, repo) == list(spec)
+    lines = list(base)
+    for start, end, new in edits:   # 由下往上
+        lines[start:end] = new
+    assert without_id((repo / "c.txt").read_bytes()) == "".join(lines).encode(encoding)
+    assert backups(repo) == []
+
+
+@pytest.mark.parametrize("setting", CONVERTED)
+def test_misplaced_edit_in_a_converted_file_is_rolled_back(repo, page, monkeypatch, setting):
+    base, encoding, word = converted_file(repo, setting)
+    prepare(repo, page, {"a-1": {"after": hunk_patch("c.txt", base, [(20, 21, [f"{word}\n"])])}}, {"a-1": APPROVED})
+    before = state(repo)
+    real = source._run
+
+    def fake(cwd, args, data=None, **kwargs):
+        if args[0] == "apply" and "--check" not in args and data is not None:
+            lines = (repo / "c.txt").read_bytes().split(b"\n")
+            lines[10] = word.encode(encoding)
+            (repo / "c.txt").write_bytes(b"\n".join(lines))
+            return subprocess.CompletedProcess(args, 0, b"", b"")
+        return real(cwd, args, data, **kwargs)
+
+    monkeypatch.setattr(source, "_run", fake)
+    with pytest.raises(source.SourceError, match="沒有套用任何修改.*位置.*c.txt"):
+        source.apply(page, 1, repo)
+    assert state(repo) == before and backups(repo) == []
+
+
+def test_file_with_a_clean_filter_is_compared_as_git_sees_it(repo, page):
+    git(repo, "config", "filter.up.clean", "tr A-Z a-z")
+    git(repo, "config", "filter.up.smudge", "tr a-z A-Z")
+    write(repo, ".git/info/attributes", "app.txt filter=up\n")
+    write(repo, "app.txt", "".join(LINES).upper())
+    prepare(repo, page, {"a-1": {"after": patch_line(repo, 3)}, "a-2": {"after": patch_line(repo, 20)}},
+            {"a-1": APPROVED, "a-2": APPROVED})
+    assert source.apply(page, 1, repo) == ["a-1", "a-2"]
+    expected = "".join(LINES).replace("line 3\n", "line 3 changed\n").replace("line 20\n", "line 20 changed\n")
+    assert (repo / "app.txt").read_bytes() == expected.upper().encode()
 
 
 def test_many_files_patch(repo, page):
@@ -771,12 +1004,6 @@ def test_apply_note_on_unchanged_option_does_not_block(repo, page):
 
 # ---- stamp 改寫既有指紋時的提醒 ----
 
-def stamp_output(page, repo, capsys):
-    assert source.main(["stamp", str(page), "--repo", str(repo)]) == 0
-    out = capsys.readouterr()
-    return [line for line in (out.out + out.err).split("\n") if line.startswith("警告")]
-
-
 @pytest.mark.parametrize("change_patch, change_source, said, unsaid", [
     (True, False, ["修改檔"], ["原始碼"]),
     (False, True, ["原始碼"], ["修改檔"]),
@@ -918,6 +1145,14 @@ def test_documented_steps_deletion_only(repo, page, tmp_path):
     assert not (repo / "old.txt").exists()
 
 
+def test_documented_steps_ignore_context_setting(repo, page, tmp_path):
+    git(repo, "config", "diff.context", "0")
+    git(repo, "config", "diff.interHunkContext", "0")
+    patch = follow_skill(repo, tmp_path, page, lambda r: edit(r, "app.txt", "line 5\n", "line 5\nadded\n"))
+    apply_patch(repo, page, patch)
+    assert (repo / "app.txt").read_bytes() == "".join(LINES).replace("line 5\n", "line 5\nadded\n").encode()
+
+
 def test_documented_steps_ignore_textconv(repo, page, tmp_path):
     git(repo, "config", "diff.cut.textconv", "head -c 2")
     write(repo, ".git/info/attributes", "*.txt diff=cut\n")
@@ -943,410 +1178,3 @@ def test_empty_patch_has_its_own_message(repo, page, tmp_path):
     message = str(e.value)
     assert "a-1" in message and "修改檔是空的" in message and "after worktree" in message
     assert "前綴" not in message
-
-
-# ---- stamp 檢查不同項目的修改檔能不能一起套用 ----
-
-def insert_before(repo, n):
-    return make_patch(repo, lambda r: edit(r, "app.txt", f"line {n}\n", f"added\nline {n}\n"))
-
-
-def test_stamp_warns_on_patches_that_conflict(repo, page, capsys):
-    # 一個修改檔在某行前面加內容，另一個改緊接在後的行
-    make_items(page, {"a-1": {"after": insert_before(repo, 10)},
-                      "c-1": {"x": patch_line(repo, 11), "y": patch_line(repo, 25)},
-                      "a-2": {"after": patch_line(repo, 20)}})
-    before = state(repo)
-    warnings = stamp_output(page, repo, capsys)
-    assert len(warnings) == 1, warnings
-    assert "a-1（after）" in warnings[0] and "c-1（x）" in warnings[0]
-    assert "併成同一項" in warnings[0] and "不相鄰" in warnings[0]
-    assert state(repo) == before
-    entries = [e for i in load_items(page / "items.json")["items"] for e in i.get("source", {}).values()]
-    assert len(entries) == 4 and all(e["patch_hash"] and e["base_hash"] for e in entries)
-    # 沒有變動時照樣提醒
-    assert stamp_output(page, repo, capsys) == warnings
-
-
-def test_stamp_does_not_compare_options_of_one_item(repo, page, capsys):
-    make_items(page, {"c-1": {"x": patch_line(repo, 3, "x"), "y": patch_line(repo, 3, "y")}})
-    assert stamp_output(page, repo, capsys) == []
-
-
-def test_stamp_checks_only_pairs_sharing_a_file(repo, page, capsys, monkeypatch):
-    other = make_patch(repo, lambda r: edit(r, "other.txt", "other", "changed"))
-    make_items(page, {"a-1": {"after": patch_line(repo, 3)}, "a-2": {"after": other},
-                      "a-3": {"after": patch_line(repo, 20)}})
-    combined = []
-    run = source._run
-
-    def spy(cwd, args, data=None):
-        if "--check" in args and args[-1] == "-":
-            combined.append(data)
-        return run(cwd, args, data)
-
-    monkeypatch.setattr(source, "_run", spy)
-    assert stamp_output(page, repo, capsys) == []
-    assert len(combined) == 1   # 只有 a-1 與 a-3 動到同一個檔案
-
-
-# ---- 兩個項目新增同一路徑：git apply 串接時會靜靜丟掉其中一個 ----
-
-def add_file(repo, rel, content):
-    return make_patch(repo, lambda r: write(r, rel, content))
-
-
-def delete_file(repo, rel):
-    return make_patch(repo, lambda r: (r / rel).unlink())
-
-
-def two_items(page, first, second):
-    make_items(page, {"a-1": {"after": first}, "a-2": {"after": second}})
-    decide(page, {"a-1": APPROVED, "a-2": APPROVED})
-
-
-def refused_as_conflict(repo, page, capsys, named="a-1, a-2"):
-    """stamp 逐組警告、apply 在寫入前整批拒絕。"""
-    warnings = stamp_output(page, repo, capsys)
-    assert len(warnings) == 1, warnings
-    assert "a-1（after）" in warnings[0] and "a-2（after）" in warnings[0]
-    decide(page, {"a-1": APPROVED, "a-2": APPROVED})   # 快照要含指紋
-    before = state(repo)
-    with pytest.raises(source.SourceError, match=f"修改互相衝突，沒有套用任何修改。衝突的項目：{named}"):
-        source.apply(page, 1, repo)
-    assert state(repo) == before and backups(repo) == []
-
-
-def applied_once(repo, page, capsys, expected):
-    assert stamp_output(page, repo, capsys) == []
-    decide(page, {"a-1": APPROVED, "a-2": APPROVED})
-    assert source.apply(page, 1, repo) == ["a-1", "a-2"]
-    for rel, content in expected.items():
-        assert (repo / rel).read_bytes() == content
-
-
-@pytest.mark.parametrize("rel, first, second", [
-    ("n.css", "one\n", "two\n"),
-    ("n.bin", b"\0A", b"\0B"),
-    ("e.txt", "", "x\n"),       # 空檔在後面時，內容會被清掉
-    ("e.txt", "x\n", ""),
-    (CJK + ".new", "one\n", "two\n"),
-    ("n.css", "one\n", "one"),   # 只差結尾換行
-], ids=["text", "binary", "empty-first", "empty-last", "cjk-path", "eol"])
-def test_two_items_adding_different_content(repo, page, capsys, rel, first, second):
-    two_items(page, add_file(repo, rel, first), add_file(repo, rel, second))
-    refused_as_conflict(repo, page, capsys)
-
-
-@pytest.mark.parametrize("rel, content", [("n.css", b"one\n"), ("n.bin", b"\0A"), ("e.txt", b"")],
-                         ids=["text", "binary", "empty"])
-def test_two_items_adding_same_content(repo, page, capsys, rel, content):
-    two_items(page, add_file(repo, rel, content), add_file(repo, rel, content))
-    applied_once(repo, page, capsys, {rel: content})
-
-
-def test_two_items_adding_with_different_mode(repo, page, capsys):
-    patch = add_file(repo, "run.sh", "echo\n")
-    assert b"new file mode 100644" in patch
-    two_items(page, patch, patch.replace(b"new file mode 100644", b"new file mode 100755"))
-    refused_as_conflict(repo, page, capsys)
-
-
-@pytest.mark.parametrize("ignorecase", ["true", "false"])
-def test_names_differing_only_in_case(repo, page, capsys, ignorecase):
-    git(repo, "config", "core.ignorecase", ignorecase)
-    two_items(page, add_file(repo, "Style.css", "one\n"), add_file(repo, "style.css", "two\n"))
-    if ignorecase == "true":
-        refused_as_conflict(repo, page, capsys)
-    else:   # 區分大小寫的檔案系統上是兩個檔案
-        assert stamp_output(page, repo, capsys) == []
-
-
-@pytest.mark.parametrize("order", [1, -1], ids=["file-first", "folder-first"])
-def test_one_item_adds_a_file_where_another_adds_a_folder(repo, page, capsys, order):
-    patches = [add_file(repo, "x", "1\n"), add_file(repo, "x/y", "2\n")][::order]
-    two_items(page, *patches)
-    refused_as_conflict(repo, page, capsys)
-
-
-def test_apply_only_one_of_two_adding_items(repo, page):
-    prepare(repo, page, {"a-1": {"after": add_file(repo, "n.css", "one\n")},
-                         "a-2": {"after": add_file(repo, "n.css", "two\n")}},
-            {"a-1": APPROVED, "a-2": APPROVED})
-    assert source.apply(page, 1, repo, only=["a-2"]) == ["a-2"]
-    assert (repo / "n.css").read_bytes() == b"two\n"
-
-
-# git 本身就會擋下的組合
-@pytest.mark.parametrize("order", [1, -1], ids=["forward", "backward"])
-@pytest.mark.parametrize("make", [
-    lambda r: (delete_file(r, "other.txt"), make_patch(r, lambda d: edit(d, "other.txt", "other", "new"))),
-    lambda r: (delete_file(r, "bin.dat"), make_patch(r, lambda d: write(d, "bin.dat", b"\0new"))),
-    lambda r: (delete_file(r, "other.txt"), delete_file(r, "other.txt")),
-], ids=["delete-modify-text", "delete-modify-binary", "delete-delete"])
-def test_git_refuses_delete_combinations(repo, page, capsys, make, order):
-    two_items(page, *make(repo)[::order])
-    refused_as_conflict(repo, page, capsys, named="a-2")   # 靠 git 檢查，訊息列後加入的項目
-
-
-def test_git_refuses_creating_an_existing_file(repo, page):
-    """一個項目刪檔、另一個建同一個檔：建檔的修改檔對原始碼本來就套不上。"""
-    patch = add_file(repo, "n.txt", "new\n").replace(b"n.txt", b"other.txt")
-    make_items(page, {"a-1": {"after": delete_file(repo, "other.txt")}, "a-2": {"after": patch}})
-    with pytest.raises(source.SourceError, match="a-2：修改檔無法套用"):
-        source.stamp(page, repo)
-
-
-@pytest.mark.parametrize("order", [1, -1], ids=["mode-first", "content-first"])
-def test_git_keeps_a_mode_change_alongside_a_content_change(repo, page, order):
-    git(repo, "update-index", "--chmod=+x", "app.txt")
-    chmod = git(repo, "diff", "--cached", "--binary")
-    git(repo, "reset", "-q", "--hard")
-    patches = [chmod, patch_line(repo, 3)][::order]
-    subprocess.run(["git", "-C", str(repo), "apply", "--cached", "-"], input=b"".join(patches),
-                   check=True, capture_output=True)
-    assert git(repo, "ls-files", "-s", "app.txt").startswith(b"100755 ")
-    assert b"line 3 changed" in git(repo, "show", ":app.txt")
-
-
-# ---- 多個項目改同一個檔案，檔案裡有重複的區塊 ----
-
-BLOCK = [".card {\n", "  margin: 0;\n", "  border: 0;\n", "  color: red;\n", "  padding: 0;\n", "  top: 0;\n",
-         "  left: 0;\n", "}\n"]
-COLOR = 3   # 每個區塊裡 color 那一行的位置
-
-
-def rewrite(base, edits) -> bytes:
-    """照原檔行號做修改的結果。edits：[(起, 迄, 新的行)]，0 起算、不含迄，互不重疊。"""
-    out = list(base)
-    for start, end, new in sorted(edits, key=lambda e: e[:2], reverse=True):
-        out[start:end] = new
-    return "".join(out).encode()
-
-
-def hunk_patch(rel, base, edits, context=3) -> bytes:
-    """直接寫出修改檔（不經 git diff，重複的內容才不會被移到別的等價位置）。各處修改要相距夠遠。"""
-    out, shift = [f"diff --git a/{rel} b/{rel}\n--- a/{rel}\n+++ b/{rel}\n"], 0
-    for start, end, new in sorted(edits):
-        a, b = max(0, start - context), min(len(base), end + context)
-        lines = [" " + x for x in base[a:start]] + ["-" + x for x in base[start:end]] \
-            + ["+" + x for x in new] + [" " + x for x in base[end:b]]
-        out.append(f"@@ -{a + 1},{b - a} +{a + 1 + shift},{b - a + len(new) - (end - start)} @@\n")
-        out += [x if x.endswith("\n") else x + "\n\\ No newline at end of file\n" for x in lines]
-        shift += len(new) - (end - start)
-    return "".join(out).encode()
-
-
-def commit_file(repo, rel, content):
-    write(repo, rel, content)
-    git(repo, "add", "-A")
-    git(repo, "commit", "-qm", "file")
-
-
-def approve_all(repo, page, capsys, *patches):
-    """每個修改檔一個項目（a-1 起），stamp 後全部核准；回傳 stamp 的警告。"""
-    make_items(page, {f"a-{n}": {"after": p} for n, p in enumerate(patches, 1)})
-    warnings = stamp_output(page, repo, capsys)
-    decide(page, {f"a-{n}": APPROVED for n in range(1, len(patches) + 1)})
-    return warnings
-
-
-def color(k, text):
-    line = len(BLOCK) * k + COLOR
-    return (line, line + 1, [f"  color: {text};\n"])
-
-
-@pytest.mark.parametrize("second", ["blue", "green"], ids=["identical", "different"])
-def test_same_line_of_a_repeated_block_is_a_conflict(repo, page, capsys, second):
-    base = BLOCK * 3
-    commit_file(repo, "r.css", "".join(base))
-    two_items(page, hunk_patch("r.css", base, [color(1, "blue")]), hunk_patch("r.css", base, [color(1, second)]))
-    refused_as_conflict(repo, page, capsys, named="a-2")
-
-
-def test_two_insertions_at_the_same_point_are_a_conflict(repo, page, capsys):
-    base = BLOCK * 3
-    commit_file(repo, "r.css", "".join(base))
-    two_items(page, *(hunk_patch("r.css", base, [(11, 11, [f"  {name}: 1;\n"])]) for name in ("x", "y")))
-    refused_as_conflict(repo, page, capsys, named="a-2")
-
-
-@pytest.mark.parametrize("order", [1, -1], ids=["top-first", "top-last"])
-@pytest.mark.parametrize("top", [
-    (0, 0, ["/* new */\n"] * 9),   # 上方加入超過一個區塊的行
-    (0, len(BLOCK), []),           # 上方刪掉一整個區塊
-], ids=["insert", "delete"])
-def test_edits_below_shifted_lines_reach_their_own_block(repo, page, capsys, top, order):
-    base = BLOCK * 5
-    commit_file(repo, "r.css", "".join(base))
-    edits = [[top], [color(2, "blue"), color(4, "navy")]][::order]
-    assert approve_all(repo, page, capsys, *(hunk_patch("r.css", base, e) for e in edits)) == []
-    before = [hashlib.sha256(p.read_bytes()).hexdigest() for p in sorted(page.rglob("*.patch"))]
-    assert source.apply(page, 1, repo) == ["a-1", "a-2"]
-    assert (repo / "r.css").read_bytes() == rewrite(base, edits[0] + edits[1])
-    assert [hashlib.sha256(p.read_bytes()).hexdigest() for p in sorted(page.rglob("*.patch"))] == before
-
-
-def test_three_items_shift_each_other(repo, page, capsys):
-    base = BLOCK * 6
-    commit_file(repo, "r.css", "".join(base))
-    edits = [[color(5, "navy")], [(0, 0, ["/* a */\n"] * 9)], [(24, 24, ["/* b */\n"] * 7), color(4, "blue")]]
-    assert approve_all(repo, page, capsys, *(hunk_patch("r.css", base, e) for e in edits)) == []
-    assert source.apply(page, 1, repo) == ["a-1", "a-2", "a-3"]
-    assert (repo / "r.css").read_bytes() == rewrite(base, sum(edits, []))
-
-
-def test_nearby_edit_is_not_moved_to_another_block(repo, page, capsys):
-    """上下文被另一項改掉時，git 會改套到內容相同的別處。"""
-    base = BLOCK * 3
-    commit_file(repo, "r.css", "".join(base))
-    two_items(page, hunk_patch("r.css", base, [(9, 10, ["  margin: 1px;\n"])]),
-              hunk_patch("r.css", base, [color(1, "blue")]))
-    refused_as_conflict(repo, page, capsys, named="a-2")
-
-
-def test_single_item_with_repeated_blocks(repo, page, capsys):
-    base = BLOCK * 5
-    commit_file(repo, "r.css", "".join(base))
-    edits = [(0, 0, ["/* new */\n"] * 9), color(1, "blue"), color(3, "navy")]
-    assert approve_all(repo, page, capsys, hunk_patch("r.css", base, edits)) == []
-    assert source.apply(page, 1, repo) == ["a-1"]
-    assert (repo / "r.css").read_bytes() == rewrite(base, edits)
-
-
-@pytest.mark.parametrize("autocrlf, stored, checked_out", [
-    ("true", "\n", "\r\n"), ("true", "\n", "\n"), ("input", "\n", "\n"), ("input", "\n", "\r\n"),
-    ("false", "\n", "\n"), ("false", "\r\n", "\r\n"), ("true", "\r\n", "\r\n"),
-])
-@pytest.mark.parametrize("final", ["\n", ""], ids=["newline", "no-newline"])
-def test_repeated_blocks_line_endings(repo, page, capsys, autocrlf, stored, checked_out, final):
-    rel = "樣式 資料夾/重複.css"
-    base = BLOCK * 4 + ["/* end */" + final]
-    edits = [[(0, 0, ["/* new */\n"] * 9)], [color(2, "blue")],
-             [(len(base) - 1, len(base), ["/* END */" + ("" if final else "\n")])]]   # 結尾換行一增一減
-
-    def stored_eol(data):
-        return data.replace(b"\n", stored.encode())
-
-    commit_file(repo, rel, stored_eol("".join(base).encode()))
-    patches = [make_patch(repo, lambda r, e=e: write(r, rel, stored_eol(rewrite(base, e)))) for e in edits]
-    git(repo, "config", "core.autocrlf", autocrlf)
-    write(repo, rel, "".join(base).replace("\n", checked_out))
-    assert approve_all(repo, page, capsys, *patches) == []
-    index = (repo / ".git/index").read_bytes()
-    assert source.apply(page, 1, repo) == ["a-1", "a-2", "a-3"]
-    # autocrlf=true 時 git 以 CRLF 寫出，其他設定寫出儲存的換行
-    eol = b"\r\n" if autocrlf == "true" else stored.encode()
-    assert (repo / rel).read_bytes() == rewrite(base, sum(edits, [])).replace(b"\n", eol)
-    assert (repo / ".git/index").read_bytes() == index
-
-
-def test_line_endings_follow_gitattributes(repo, page, capsys):
-    base = BLOCK * 4
-    write(repo, "sub/.gitattributes", "*.css text eol=crlf\n")
-    commit_file(repo, "sub/r.css", "".join(base).replace("\n", "\r\n"))
-    edits = [[(0, 0, ["/* new */\n"] * 9)], [color(2, "blue")]]
-    assert approve_all(repo, page, capsys, *(hunk_patch("sub/r.css", base, e) for e in edits)) == []
-    assert source.apply(page, 1, repo) == ["a-1", "a-2"]
-    assert (repo / "sub/r.css").read_bytes() == rewrite(base, sum(edits, [])).replace(b"\n", b"\r\n")
-
-
-@pytest.mark.parametrize("same", [True, False])
-def test_binary_changes_of_two_items_are_never_combined(repo, page, capsys, same):
-    first = make_patch(repo, lambda r: write(r, "bin.dat", b"\0one"))
-    two_items(page, first, first if same else make_patch(repo, lambda r: write(r, "bin.dat", b"\0two")))
-    refused_as_conflict(repo, page, capsys, named="a-2")
-
-
-def test_edits_that_git_would_place_elsewhere_are_refused(repo, page, capsys):
-    """修改檔的行號和原始碼不符（原始碼上方多了一個區塊）：各自套得上，合在一起不猜位置。"""
-    base = BLOCK * 5
-    commit_file(repo, "r.css", "".join(BLOCK + base))
-    two_items(page, hunk_patch("r.css", base, [color(1, "blue")]),
-              hunk_patch("r.css", base, [color(3, "navy"), (len(base), len(base), ["/* end */\n"])]))
-    refused_as_conflict(repo, page, capsys, named="a-2")
-
-
-@pytest.mark.parametrize("order", [1, -1], ids=["mode-first", "content-first"])
-def test_mode_change_joins_a_content_change_in_one_section(repo, order):
-    git(repo, "update-index", "--chmod=+x", "app.txt")
-    chmod = git(repo, "diff", "--cached", "--binary")
-    git(repo, "reset", "-q", "--hard")
-    patches = [("a", chmod, ["app.txt"]), ("b", patch_line(repo, 15), ["app.txt"])][::order]
-    data = source._join(repo, [*patches, ("c", patch_line(repo, 25), ["app.txt"])])
-    assert data.count(b"diff --git ") == 1
-    subprocess.run(["git", "-C", str(repo), "apply", "--cached", "-"], input=data, check=True, capture_output=True)
-    assert git(repo, "ls-files", "-s", "app.txt").startswith(b"100755 ")
-    text = git(repo, "show", ":app.txt")
-    assert b"line 15 changed" in text and b"line 25 changed" in text
-
-
-def random_case(rng, far):
-    """回傳 (原檔各行, 各項目的修改)。far：各處修改之間至少有 7 行沒動過。"""
-    base = []
-    for _ in range(rng.randint(3, 6)):
-        base += BLOCK if rng.random() < .8 else ["\n"] * rng.randint(1, 5)
-    if rng.random() < .3:
-        base[-1] = base[-1].rstrip("\n") or "}"
-    items = [[] for _ in range(rng.randint(2, 3))]
-    if far:
-        pos = rng.randint(0, 4)
-        while pos < len(base):
-            end = min(len(base), pos + rng.randint(0, 3))
-            rng.choice(items).append((pos, end))
-            pos = end + rng.randint(7, 12)
-    else:
-        for edits in items:
-            start = rng.randint(0, len(base))
-            edits.append((start, min(len(base), start + rng.randint(0, 3))))
-    out = []
-    for edits in items:
-        out.append([])
-        for start, end in edits:
-            new = [rng.choice(BLOCK + ["new\n"]) for _ in range(rng.randint(0, 9))]
-            if end == len(base) and not base[-1].endswith("\n"):
-                start = min(start, len(base) - 1)   # 在沒有換行的結尾後面加行，等於改最後一行
-                new = [*new, base[-1]]
-            if [*base[start:end]] == new:
-                new = ["changed\n", *new]
-            out[-1].append((start, end, new))
-    return base, [edits for edits in out if edits]
-
-
-def overlapping(items):
-    pairs = ((a, b) for x, y in itertools.combinations(items, 2) for a in x for b in y)
-    return any(a[:2] == b[:2] or (a[0] < b[1] and b[0] < a[1]) for a, b in pairs)
-
-
-def test_random_edits_match_a_simple_model(repo, page, capsys):
-    rng = random.Random(20261224)
-    # 相距夠遠的修改：全部檔案一次套用，結果都要和模型相同
-    far = {f"far{n}.css": random_case(rng, True) for n in range(60)}
-    near = {f"near{n}.css": random_case(rng, False) for n in range(45)}
-    for rel, (base, _) in {**far, **near}.items():
-        write(repo, rel, "".join(base))
-    git(repo, "add", "-A")
-    git(repo, "commit", "-qm", "random")
-    patches = [b"".join(hunk_patch(rel, base, items[n]) for rel, (base, items) in far.items() if n < len(items))
-               for n in range(3)]
-    assert approve_all(repo, page, capsys, *patches) == []
-    assert source.apply(page, 1, repo) == ["a-1", "a-2", "a-3"]
-    for rel, (base, items) in far.items():
-        assert (repo / rel).read_bytes() == rewrite(base, sum(items, [])), (rel, items)
-
-    # 任意位置的修改：重疊的一定拒絕；沒有拒絕的，結果和模型相同
-    accepted, refused = {}, 0
-    for rel, (base, items) in near.items():
-        data = source._join(repo, [(str(n), hunk_patch(rel, base, e), [rel])
-                                   for n, e in enumerate(items)])
-        if data is None:
-            refused += 1
-        else:
-            assert not overlapping(items), (rel, items)
-            accepted[rel] = data
-    assert len(accepted) >= 10 and refused >= 10
-    subprocess.run(["git", "-C", str(repo), "apply", "--whitespace=nowarn", "-"], input=b"".join(accepted.values()),
-                   check=True, capture_output=True)
-    for rel in accepted:
-        base, items = near[rel]
-        assert (repo / rel).read_bytes() == rewrite(base, sum(items, [])), (rel, items)

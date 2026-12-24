@@ -81,7 +81,7 @@ decisions-r<n>.md/.json  merge 產生的決定紀錄
 - **`no_bulk: true`**：高風險的陳述（數字、劑量或用藥、時限、安全或法規相關措辭等）一律加上，讓它不能被批次核准。
 - **圖片**：`images.src` 是 `https://` 時，發布成 Artifact 後不會顯示（2026-12-24 實測：Android 手機開私人 Artifact 看不到，同一頁用本機檔案開看得到）；要發布就改用頁面資料夾內的本機檔案。
 - **類型**：`approve`（必填 `before`、`after`；有 `shots` 時兩個可以一起省略，只寫一個算錯誤）、`choose`（必填 `options: [{id, label, effect}]`）、`supply`（必填 `asks: [{id, label, kind: text|links, required}]`）。每種類型都另有「查證後再說」「看不懂」「討論」三個共用按鈕，只寫備註也算回覆，不需要自己加這些選項。
-- **`page`**：`title`、`intro`、`contact` 都由資料帶入，模板裡沒有專案文字；每份新頁面都要寫自己的，不要從舊頁面複製後漏改。`contact` 提到按鈕時用頁面上的實際名稱（「下載回覆檔」「複製全文」）。`decider` 是意見不一致時的決定者；`respondents` 是預期填寫者名單。
+- **`page`**：`title`、`intro`、`contact` 都由資料帶入，模板裡沒有專案文字；每份新頁面都要寫自己的，不要從舊頁面複製後漏改。`contact` 照交付方式寫：發布成 Artifact 時回覆自動存到雲端、不能下載，寫「填完回對話說一聲」；用本機檔案時才寫按「下載回覆檔」或「複製全文」（用頁面上的實際名稱）；還沒決定就兩種都寫。建置後同一輪不能改。`decider` 是意見不一致時的決定者；`respondents` 是預期填寫者名單。
 
 ## 附截圖比較（選用）
 
@@ -99,7 +99,7 @@ decisions-r<n>.md/.json  merge 產生的決定紀錄
 
 ### 1. 準備版本與修改檔
 
-要附截圖的專案必須是 git repo。修改檔一律以 `git diff --binary --no-renames --no-ext-diff --no-textconv --src-prefix=a/ --dst-prefix=b/ HEAD --output=<檔案>` 產生（這些選項不讓使用者的 git 設定改寫路徑與檔案內容；和 `HEAD` 比，刪掉的檔案才不會漏）。原版和新版各用一個暫時的 git worktree（放在專案資料夾外），各跑一個本機 server（不同 port；純靜態頁面可不開 server，改用 `file:///`，寫法見「截圖」）。兩個 worktree 從同一個版本建立。worktree 不含未 commit 的修改，要算進原版的先照專案慣例 commit，否則之後會核對出「原始碼變了」。需要相依套件或建置的專案，兩個 worktree 各自裝好；不會自動重載的，每次改完重新建置再截圖。
+要附截圖的專案必須是 git repo。修改檔一律以 `git diff -U3 --binary --no-renames --no-ext-diff --no-textconv --src-prefix=a/ --dst-prefix=b/ HEAD --output=<檔案>` 產生（這些選項不讓使用者的 git 設定改寫路徑、上下文行數與檔案內容；和 `HEAD` 比，刪掉的檔案才不會漏）。原版和新版各用一個暫時的 git worktree（放在專案資料夾外），各跑一個本機 server（不同 port；純靜態頁面可不開 server，改用 `file:///`，寫法見「截圖」）。兩個 worktree 從同一個版本建立。worktree 不含未 commit 的修改，要算進原版的先照專案慣例 commit，否則之後會核對出「原始碼變了」。需要相依套件或建置的專案，兩個 worktree 各自裝好；不會自動重載的，每次改完重新建置再截圖。
 
 ```bash
 git -C <專案> worktree add --detach <暫存>/before HEAD
@@ -107,7 +107,7 @@ git -C <專案> worktree add --detach <暫存>/after HEAD
 # 在 after 做「這一項」的修改，然後：
 mkdir -p <頁面資料夾>/proposals/r1
 git -C <暫存>/after add -N .          # 讓新增的檔案也進修改檔
-git -C <暫存>/after diff --binary --no-renames --no-ext-diff --no-textconv --src-prefix=a/ --dst-prefix=b/ HEAD --output=<頁面資料夾的絕對路徑>/proposals/r1/<項目 id>.patch
+git -C <暫存>/after diff -U3 --binary --no-renames --no-ext-diff --no-textconv --src-prefix=a/ --dst-prefix=b/ HEAD --output=<頁面資料夾的絕對路徑>/proposals/r1/<項目 id>.patch
 # 截圖（下一步）之後還原，再做下一項：
 git -C <暫存>/after apply -R <同一個修改檔的絕對路徑>
 git -C <暫存>/after reset -q
@@ -115,7 +115,7 @@ git -C <暫存>/after reset -q
 
 - 一定用 `--output`，不要用 shell 轉向（會改到編碼和換行）。用 `git apply --numstat <修改檔>` 看涉及的檔案，有不該進去的（暫存檔、建置產物）就排除後重產生。
 - 只改大小寫的檔名在 Windows 上帶不過去：不要做成截圖項目，另外用 `git mv` 改。
-- 含改名紀錄（沒加 `--no-renames`）、動到符號連結、或標頭沒有 `a/`、`b/` 前綴的修改檔會被拒絕。
+- 含改名紀錄（沒加 `--no-renames`）、動到符號連結或轉向別處的資料夾（例如 junction）、標頭沒有 `a/`、`b/` 前綴、或修改前後沒有上下文（加了 `-U0`）的修改檔會被拒絕。
 - `choose` 的修改檔名是 `<項目 id>.<選項 id>.patch`，選項 id 用英數字、`.`、`_`、`-`。多個方案各開一個 worktree 和 port，才能一次截完；沒有任何修改的方案（維持現狀）不做修改檔。
 - 只停止自己啟動的 server；`stamp` 完成、不再重截後，`git -C <專案> worktree remove` 清掉自己建的 worktree。
 - 存紀錄的 repo 在 Windows 可能把換行轉成 CRLF，修改檔的指紋就對不上：一開始就在頁面資料夾放 `.gitattributes`，內容一行 `*.patch -text`。已經轉掉時，`build`／`check` 會說「換行被轉成 CRLF」：加上那一行、刪除該修改檔、用 `git checkout -- <修改檔>` 重新取出。不要為此重跑 `stamp`（會被拒絕）。
@@ -171,7 +171,7 @@ uv run --no-project --with playwright python -I <skill>/scripts/shoot.py <頁面
 uv run --no-project python -I <skill>/scripts/source.py stamp <頁面資料夾> --repo <暫存>/before
 ```
 
-`stamp` 把 `patch_hash`、`base_hash` 寫回 `items.json`，不要手填。修改檔或原版有變時，**先重截到新資料夾**（工作檔的 `out`）並改 `items.json` 的圖片路徑，再 `stamp`；`stamp` 改寫原有指紋時會印警告，只重跑它的話，頁面上還是舊畫面。`stamp` 警告兩個項目的修改無法一起套用時，出題前把它們併成一項，或改到不相鄰的行。之後照第 3 步建置。有截圖的項目不列入批次核准，按選項後也不自動收合。
+`stamp` 把 `patch_hash`、`base_hash` 寫回 `items.json`，不要手填。修改檔或原版有變時，**先重截到新資料夾**（工作檔的 `out`）並改 `items.json` 的圖片路徑，再 `stamp`；`stamp` 改寫原有指紋時會印警告，只重跑它的話，頁面上還是舊畫面。`stamp` 警告兩個項目的修改無法一起套用時，出題前把它們併成一項，或改到不相鄰的行；警告修改檔和目前的原始碼對不上時，用目前的原始碼重做修改檔與截圖。之後照第 3 步建置。有截圖的項目不列入批次核准，按選項後也不自動收合。
 
 **大小**：`shoot.py` 印出的是那一批圖內嵌後的估計大小，出題前加總。`build` 的結果超過 15 MiB 只能用本機檔案（超過 95 MiB 或單張超過 5 MB 會擋下）。注定很大就直接用本機檔案，不要為了 Artifact 壓低畫質；先告訴使用者代價：沒有雲端同步、手機不好開、換裝置不會帶過去。
 
@@ -198,8 +198,10 @@ uv run --no-project python -I <skill>/scripts/source.py apply <頁面資料夾> 
 
 **「發現之前套用留下的備份」**：上一次 `apply` 中途被中斷（或備份刪不掉）。訊息列出的資料夾在 repo 的 git dir 裡。
 
+訊息寫「修改已經全部套用」時，修改都在，只需要刪除那個備份資料夾，不要還原；之後照第 3 步的「保留」做。寫「沒有可以還原的備份」時，刪除那個資料夾，再用 `check` 看：都通過就重新跑 `apply`；顯示「原始碼變了」時用 `git diff` 看，已經套用完整就照「保留」做。其他情況：
+
 1. 先用 `git -C <專案> status` 與 `git diff` 看目前狀況。不要直接 `git checkout`／`reset`，會丟掉原本未 commit 的內容。
-2. 修改已經完整套用（例如只是備份刪不掉）就保留現狀，做第 3 步的「保留」。否則照資料夾裡 `manifest.json` 的 `files` 還原：路徑（相對 repo 最上層）的值有 `copy`，就把資料夾內那個副本蓋回該路徑；值是 `null` 代表套用前不存在，刪掉它。資料夾裡沒有完整的 `manifest.json`，表示還沒開始套用。
+2. 修改已經完整套用就保留現狀，做第 3 步的「保留」。否則照資料夾裡 `manifest.json` 的 `files` 還原：路徑（相對 repo 最上層）的值有 `copy`，就把資料夾內那個副本蓋回該路徑；值是 `null` 代表套用前不存在，刪掉它。
 3. 刪除備份資料夾，並告訴使用者發生過什麼。接下來看上一步的結果：
    - **保留**（已完整套用）：不要對這些項目再跑 `apply`，直接做重截比對。它們在 `check` 裡會顯示「原始碼變了」，是因為已經套過，不列入下一輪。
    - **已還原**：重新跑 `apply`。

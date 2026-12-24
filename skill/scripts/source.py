@@ -25,7 +25,7 @@ RESULT_LABEL = {"ok": "通過", "patch-changed": "修改檔變了", "patch-crlf"
                 "source-changed": "原始碼變了"}
 # stamp 寫入的欄位，以及它變了代表什麼變了
 _STAMPED = {"patch_hash": "修改檔", "base_hash": "原始碼"}
-_DIFF_COMMAND = ("git diff --binary --no-renames --no-ext-diff --no-textconv "
+_DIFF_COMMAND = ("git diff -U3 --binary --no-renames --no-ext-diff --no-textconv "
                  "--src-prefix=a/ --dst-prefix=b/ HEAD")
 # 修改檔裡每個檔案的標頭列：兩邊是同一路徑，分別帶 a/、b/ 前綴（含特殊字元的路徑有引號）
 _GIT_HEADER = re.compile(rb'diff --git (?:a/(.+) b/\1|"a/(.+)" "b/\2")\r?')
@@ -33,6 +33,8 @@ _GIT_HEADER = re.compile(rb'diff --git (?:a/(.+) b/\1|"a/(.+)" "b/\2")\r?')
 _APPLY = ["apply", "--whitespace=nowarn"]
 _CONFLICT = "修改互相衝突，沒有套用任何修改。衝突的項目："
 _BACKUP_PREFIX = "reply-page-backup-"
+# 備份資料夾裡的標記檔：修改已經全部套用，副本不再需要
+_APPLIED = "applied"
 # 一次傳給 git 的路徑字元數上限（Windows 單一命令列上限為 32767）
 _ARGS_LIMIT = 8000
 # 修改檔標頭裡表示符號連結的權限模式
@@ -52,12 +54,11 @@ class Check:
     result: str
     chosen: bool = False
     notes: list[str] = field(default_factory=list)   # 「姓名：備註」，各壓成一行
+    paths: list[str] = field(default_factory=list)   # 修改檔涉及的檔案，沒有讀過修改檔時是空的
 
 
-def _run(cwd: Path, args: list[str], data: bytes | None = None) -> subprocess.CompletedProcess:
+def _run(cwd: Path, args: list[str], data: bytes | None = None, env: dict | None = None) -> subprocess.CompletedProcess:
     cmd = ["git", "-C", str(cwd), "--literal-pathspecs", *args]
-    # -v 的輸出會被解析，固定用英文
-    env = {**os.environ, "LC_ALL": "C"} if "-v" in args else None
     try:
         return subprocess.run(cmd, input=data if data is not None else b"", capture_output=True, env=env)
     except OSError as e:
@@ -70,8 +71,8 @@ def _text(raw: bytes) -> str:
     return raw.decode("utf-8", errors="surrogateescape")
 
 
-def _git(cwd: Path, *args: str) -> str:
-    r = _run(cwd, list(args))
+def _git(cwd: Path, *args: str, env: dict | None = None) -> str:
+    r = _run(cwd, list(args), env=env)
     if r.returncode:
         raise SourceError(f"git {args[0]} 失敗：{_text(r.stderr).strip()}")
     return _text(r.stdout)
@@ -102,10 +103,26 @@ def _parents(rel: str) -> list[str]:
     return ["/".join(parts[:n]) for n in range(1, len(parts))]
 
 
-def patch_paths(patch: Path, repo: Path) -> list[str]:
-    """修改檔涉及的檔案（相對於 repo 最上層，含新增與刪除）。
+def _real(path) -> str:
+    """實際位置，用來比對；長路徑解析後可能多出的前綴去掉。"""
+    return os.path.normcase(os.path.realpath(path)).removeprefix("\\\\?\\")
 
-    含改名或複製紀錄、涉及符號連結、或標頭沒有 a/、b/ 前綴的修改檔拒收。
+
+def _reject_redirects(top: Path, paths: list[str]) -> None:
+    """路徑或它的上層資料夾是符號連結、junction 等，實際位置在別處時拒收。
+
+    只看位置有沒有變：雲端同步的檔案也是 reparse point，內容仍在原處。
+    """
+    base = _real(top)
+    for part in dict.fromkeys(part for path in paths for part in [*_parents(path), path]):
+        if (top / part).is_symlink() or _real(top / part) != os.path.normcase(os.path.join(base, part)):
+            raise SourceError(f"修改檔涉及符號連結或轉向別處的資料夾，不支援：{part}")
+
+
+def patch_paths(patch: Path, top: Path) -> list[str]:
+    """修改檔涉及的檔案（相對於 repo 最上層 top，含新增與刪除）。
+
+    含改名或複製紀錄、涉及符號連結或轉向別處的資料夾、或標頭沒有 a/、b/ 前綴的修改檔拒收。
     """
     patch = Path(patch).resolve()
     try:
@@ -125,22 +142,17 @@ def patch_paths(patch: Path, repo: Path) -> list[str]:
     headers = [line for line in lines if line.startswith(b"diff --git ")]
     if not headers or not all(_GIT_HEADER.fullmatch(line) for line in headers):
         raise wrong_prefix
-    top = _toplevel(repo)
     out = _git(top, *_APPLY, "--numstat", "-z", str(patch))
     paths = [record.split("\t", 2)[2] for record in out.split("\0") if record]
     # 沒有 diff --git 標頭的檔案段落不會出現在 headers
     if len(paths) != len(headers):
         raise wrong_prefix
-    for path in paths:
-        for part in [*_parents(path), path]:
-            if (top / part).is_symlink():
-                raise SourceError(f"修改檔涉及符號連結，不支援：{part}")
+    _reject_redirects(top, paths)
     return paths
 
 
-def base_hash(paths: list[str], repo: Path) -> str:
-    """這些檔案目前的路徑、權限模式與內容的 SHA-256。"""
-    top = _toplevel(repo)
+def base_hash(paths: list[str], top: Path) -> str:
+    """這些檔案（相對於 repo 最上層 top）目前的路徑、權限模式與內容的 SHA-256。"""
     paths = sorted(set(paths))
     modes = {}
     for chunk in _chunks(paths):
@@ -192,6 +204,8 @@ def _lost_additions(top: Path, patches: list) -> list[tuple]:
     兩個項目新增同一路徑而內容或權限不同（只留下後者），或一個新增的檔案是另一個的上層資料夾
     （底下的檔案不見）。patches：[(項目 id, 修改檔內容, 涉及的檔案)]。回傳 [(索引, 索引, 路徑)]。
     """
+    if len(patches) < 2:
+        return []
     r = _run(top, ["config", "--type=bool", "--get", "core.ignorecase"])
     fold = str.lower if _text(r.stdout).strip() == "true" else str
     added = [_additions(content, paths, fold) for _, content, paths in patches]
@@ -222,6 +236,16 @@ class _Hunk:
     def end(self) -> int:
         return self.start + len(self.old)
 
+    @property
+    def leading(self) -> bool:
+        """修改之前有上下文。"""
+        return bool(self.edits) and self.edits[0][0] > self.start
+
+    @property
+    def trailing(self) -> bool:
+        """修改之後有上下文。"""
+        return bool(self.edits) and self.edits[-1][1] < self.end
+
 
 def _hunks(body: bytes) -> list[_Hunk]:
     """解析一個檔案的文字修改。"""
@@ -250,6 +274,109 @@ def _hunks(body: bytes) -> list[_Hunk]:
             # 不含原檔任何一行時，標頭寫的是前一行
             out.append(_Hunk(int(m[1]) - (old_left > 0)))
             edit = target = None
+    return out
+
+
+def _lf(content: bytes) -> bytes:
+    return content.replace(b"\r\n", b"\n")
+
+
+def _clean(top: Path, rel: str, content: bytes) -> bytes:
+    """git 眼中的檔案內容（經過 clean filter、編碼轉換等）。物件寫在暫存資料夾，不進 repo。"""
+    with tempfile.TemporaryDirectory(prefix="rp-objects-") as tmp:
+        env = {**os.environ, "GIT_OBJECT_DIRECTORY": tmp}
+        # 只讀取內容，換行轉換不能還原時不用擋
+        r = _run(top, ["-c", "core.safecrlf=false", "hash-object", "-w", "--stdin", f"--path={rel}"], content, env=env)
+        if r.returncode:
+            raise SourceError(f"git hash-object 失敗：{_text(r.stderr).strip()}")
+        return _git(top, "cat-file", "blob", _text(r.stdout).strip(), env=env).encode("utf-8", errors="surrogateescape")
+
+
+def _disk(top: Path, rel: str, content: bytes) -> bytes:
+    return content
+
+
+# 檔案內容的兩種看法：磁碟上的，和 git 轉換過的。換行一律當成 LF
+_VIEWS = (_disk, _clean)
+
+
+def _lines(content: bytes) -> list[bytes]:
+    return re.findall(rb"[^\n]*\n|[^\n]+", _lf(content))
+
+
+def _fits(hunks: list[_Hunk], lines: list[bytes]) -> bool:
+    """每一段涵蓋的行都在標頭寫的行號上；後面沒有上下文的，還要剛好到檔尾（git 只在檔尾找它的位置）。"""
+    return all(lines[h.start:h.end] == [_lf(x) for x in h.old]
+               and (h.trailing or h.end == len(lines)) for h in hunks)
+
+
+def _drifts(hunk: _Hunk, lines: list[bytes]) -> bool:
+    """前後都沒有上下文、又不在檔尾的修改：git 不顧行號，改套到檔尾。
+
+    開頭那一段例外，git 要求它從第一行對起，不會放錯。只加入內容的一段沒有東西可以核對，檔案非空就算。
+    """
+    if not hunk.old:
+        return bool(lines)
+    return hunk.start > 0 and not hunk.leading and not hunk.trailing and hunk.end != len(lines)
+
+
+def _locate(top: Path, content: bytes, paths: list[str]) -> dict[str, tuple]:
+    """文字修改對照目前的原始碼：{路徑: (各段修改, 行號是否對得上)}。
+
+    paths 是 patch_paths 的結果（順序同段落）。git 會放錯位置的修改檔拒收。
+    """
+    out = {}
+    for path, (header, body) in zip(paths, _sections(content)):
+        hunks = _hunks(body)
+        if not hunks:
+            continue
+        raw = (top / path).read_bytes() if (top / path).is_file() else b""
+        for view in _VIEWS if raw else (_disk,):
+            lines = _lines(view(top, path, raw))
+            fits = _fits(hunks, lines)
+            if fits:
+                break
+        whole = re.search(rb"(?m)^(?:new|deleted) file mode ", header)
+        if not whole and any(_drifts(h, lines) for h in hunks):
+            raise SourceError(f"修改檔裡有沒有上下文的修改，git 會套到檔案的別處：{path}；"
+                              f"請用 {_DIFF_COMMAND} 重新產生")
+        out[path] = (hunks, fits)
+    return out
+
+
+def _moved(located: dict) -> set[str]:
+    """行號和目前的原始碼對不上的檔案。located 是 _locate 的結果。"""
+    return {path for path, (_, fits) in located.items() if not fits}
+
+
+def _misplaced(top: Path, located: list[dict], saved: dict) -> list[str]:
+    """套用後，內容和照原檔行號算出的不同的檔案。saved 是套用前的 _read_files；行號對不上的檔案不比。
+
+    git 寫檔時可能改寫別的行（ident）或轉換編碼，所以套用前後用同一種看法比對，有一種相同就算對。
+    """
+    out = []
+    for path in dict.fromkeys(itertools.chain(*located)):
+        found = [entry[path] for entry in located if path in entry]
+        if not all(fits for _, fits in found):
+            continue
+        hunks = [h for some, _ in found for h in some]
+        edits = []
+        for edit in itertools.chain(*(h.edits for h in hunks)):
+            if edit not in edits:   # 兩個項目新增同一個檔案、內容相同
+                edits.append(edit)
+        edits.sort(key=lambda e: e[:2], reverse=True)
+        old = saved[path][0] if saved[path] else b""
+        new = (top / path).read_bytes() if (top / path).is_file() else b""
+        for view in _VIEWS:
+            lines = _lines(view(top, path, old))
+            if not _fits(hunks, lines):
+                continue
+            for start, end, added in edits:
+                lines[start:end] = [_lf(x) for x in added]
+            if b"".join(lines) == _lf(view(top, path, new)):
+                break
+        else:
+            out.append(path)
     return out
 
 
@@ -317,7 +444,8 @@ def _join(top: Path, patches: list) -> bytes | None:
     """把各項目的修改檔串成一份 git apply 的輸入；不能一起精確套用時回傳 None。不寫任何檔案。
 
     多個項目動到的檔案合成一個段落：同一檔案分成多個段落時，git 從前一段改過的內容找位置，會落在
-    內容相同的別處，寫出的換行也不照 .gitattributes。patches：[(項目 id, 修改檔內容, 涉及的檔案)]。
+    內容相同的別處，寫出的換行也不照 .gitattributes。共用檔案的行號要先用 _moved 確認對得上。
+    patches：[(項目 id, 修改檔內容, 涉及的檔案)]。
     """
     if len(patches) == 1:
         return patches[0][1]
@@ -336,18 +464,16 @@ def _join(top: Path, patches: list) -> bytes | None:
                 return None
             shared += merged
         out += merged
-    # git 逐段回報實際位置和標頭行號的差距；有差距就不是原本的位置
-    r = _run(top, [*_APPLY, "--check", "-v", "-"], b"".join(shared))
-    if r.returncode or re.search(rb"(?m)^Hunk #\d+ succeeded at .*\(offset ", r.stderr):
+    if _run(top, [*_APPLY, "--check", "-"], b"".join(shared)).returncode:
         return None
     return b"".join(out)
 
 
 def _conflicts(top: Path, patches: list) -> list[tuple]:
-    """不同項目的修改檔兩兩比對，回傳不能一起套用的組合。不寫任何檔案。
+    """不同項目的修改檔兩兩比對，回傳不能一起套用的組合 [(甲, 乙, 檔案, 是否因為行號對不上)]。
 
-    動到相同檔案的試著合成一份輸入，另外檢查 git 不會擋的新增組合。
-    patches：[(項目 id, 版本, 修改檔, 涉及的檔案)]。
+    動到相同檔案的試著合成一份輸入，另外檢查 git 不會擋的新增組合。不寫任何檔案。
+    patches：[(項目 id, 版本, 修改檔, 涉及的檔案, 行號對不上的檔案)]。
     """
     named = [(p[0], _patch_bytes(p[2]), p[3]) for p in patches]
     lost = {(i, j): paths for i, j, paths in _lost_additions(top, named)}
@@ -358,10 +484,13 @@ def _conflicts(top: Path, patches: list) -> list[tuple]:
             continue
         paths = set(lost.get((i, j), ()))
         shared = set(a[3]) & set(b[3])
+        if moved := shared & (a[4] | b[4]):
+            out.append((a, b, sorted(moved), True))
+            continue
         if shared and _join(top, [named[i], named[j]]) is None:
             paths |= shared
         if paths:
-            out.append((a, b, sorted(paths)))
+            out.append((a, b, sorted(paths), False))
     return out
 
 
@@ -398,7 +527,7 @@ def stamp(page_dir: Path, repo: Path) -> list[str]:
 
     changed = []
     replaced: dict = {}   # 項目 id -> 被改寫的欄位
-    patches = []   # (項目 id, 版本, 修改檔, 涉及的檔案)
+    patches = []   # (項目 id, 版本, 修改檔, 涉及的檔案, 行號對不上的檔案)
     for item in items:
         if "source" not in item:
             continue
@@ -414,12 +543,13 @@ def stamp(page_dir: Path, repo: Path) -> list[str]:
                 raise SourceError(f"{iid}：修改檔的換行被轉成 CRLF：{entry['patch']}；{CRLF_HINT}")
             try:
                 paths = patch_paths(patch, top)
+                moved = _moved(_locate(top, _patch_bytes(patch), paths))
             except SourceError as e:
                 raise SourceError(f"{iid}：{e}")
             r = _run(top, [*_APPLY, "--check", str(patch.resolve())])
             if r.returncode:
                 raise SourceError(f"{iid}：修改檔無法套用到目前的原始碼：{entry['patch']}\n{_text(r.stderr).strip()}")
-            patches.append((iid, variant, patch, paths))
+            patches.append((iid, variant, patch, paths, moved))
             hashes = {"patch_hash": file_sha256(patch), "base_hash": base_hash(paths, top)}
             for key, value in hashes.items():
                 old = entry.get(key)
@@ -442,10 +572,15 @@ def stamp(page_dir: Path, repo: Path) -> list[str]:
         what = "、".join(f"{name}變了" for key, name in _STAMPED.items() if key in keys)
         print(f"警告：{iid}：{what}，指紋已改寫；這一項的截圖要重截到新資料夾"
               "（改動之後已經重截的不用再做）", file=sys.stderr)
-    for a, b, shared in _conflicts(top, patches):
-        print(f"警告：{a[0]}（{a[1]}）與 {b[0]}（{b[1]}）的修改無法一起套用（都動到 {'、'.join(shared)}），"
-              "兩者都核准時 apply 會整批不套用；請把兩處修改併成同一項，或分開到不相鄰的行後重做修改檔",
-              file=sys.stderr)
+    for a, b, shared, moved in _conflicts(top, patches):
+        names, files = f"{a[0]}（{a[1]}）與 {b[0]}（{b[1]}）", "、".join(shared)
+        if moved:
+            reason = f"{names}的修改檔和目前的原始碼對不上（{files} 在修改檔做好之後改過）"
+            action = "請用目前的原始碼重做修改檔，並重截截圖"
+        else:
+            reason = f"{names}的修改無法一起套用（都動到 {files}）"
+            action = "請把兩處修改併成同一項，或分開到不相鄰的行後重做修改檔"
+        print(f"警告：{reason}，兩者都核准時 apply 會整批不套用；{action}", file=sys.stderr)
     return changed
 
 
@@ -507,6 +642,7 @@ def check(page_dir: Path, round_: int, repo: Path) -> list[Check]:
             out.append(Check(iid, variant, None, "ok", chosen, notes))
             continue
         patch = _patch_file(entry, page_dir, iid)
+        paths = []
         if not patch.is_file():
             result = "patch-changed"
         elif file_sha256(patch) != entry.get("patch_hash"):
@@ -514,10 +650,12 @@ def check(page_dir: Path, round_: int, repo: Path) -> list[Check]:
         else:
             try:
                 paths = patch_paths(patch, top)
+                result = "ok" if base_hash(paths, top) == entry.get("base_hash") else "source-changed"
+                if result == "ok":
+                    _locate(top, _patch_bytes(patch), paths)
             except SourceError as e:
                 raise SourceError(f"{iid}：{e}")
-            result = "ok" if base_hash(paths, top) == entry.get("base_hash") else "source-changed"
-        out.append(Check(iid, variant, patch, result, chosen, notes))
+        out.append(Check(iid, variant, patch, result, chosen, notes, paths))
     return out
 
 
@@ -534,11 +672,48 @@ def _git_dir(top: Path) -> Path:
     return Path(_git(top, "rev-parse", "--absolute-git-dir").rstrip("\r\n"))
 
 
-def _remove_backup(backup: Path) -> None:
+def _remove_backup(backup: Path, applied: bool = False) -> None:
+    """刪除備份資料夾。applied：修改已經全部套用；先留下標記，刪到一半時下次才不會要人還原。"""
+    marker = backup / _APPLIED
+    if applied:
+        try:
+            marker.write_bytes(b"")
+        except OSError:
+            pass  # 寫不進標記時照樣刪除
     try:
-        shutil.rmtree(backup)
+        # manifest.json 最先刪：沒有它就沒有東西要還原。標記最後刪
+        for path in sorted(backup.iterdir(), key=lambda p: (p == marker, p.name != "manifest.json")):
+            os.unlink(path)
+        try:
+            backup.rmdir()
+        except OSError:
+            if applied:
+                marker.write_bytes(b"")
+            raise
     except OSError as e:
-        print(f"警告：備份資料夾刪除失敗，下次 apply 前請自行刪除：{backup}（{e}）", file=sys.stderr)
+        done = "修改已經全部套用，但" if applied else ""
+        print(f"警告：{done}備份資料夾刪除失敗，下次 apply 前請自行刪除：{backup}（{e}）", file=sys.stderr)
+
+
+def _leftover_message(gitdir: Path) -> str | None:
+    """之前的 apply 留下的備份資料夾，依是否要還原分開說明。"""
+    applied, partial, useless = [], [], []
+    for path in sorted(gitdir.glob(f"{_BACKUP_PREFIX}*")):
+        if (path / _APPLIED).exists():
+            applied.append(str(path))
+        elif (path / "manifest.json").exists():
+            partial.append(str(path))
+        else:   # 備份還沒寫完（還沒開始套用），或刪除到一半（已經套用完或還原完）
+            useless.append(str(path))
+    out = []
+    if partial:
+        out.append(f"發現之前套用留下的備份：{', '.join(partial)}\n"
+                   "工作目錄可能只套用了一部分。請依資料夾內的 manifest.json 確認或還原檔案，刪除該資料夾後再執行")
+    if applied:
+        out.append(f"之前的修改已經全部套用，只需要刪除留下的備份資料夾，不要用它還原：{', '.join(applied)}")
+    if useless:
+        out.append(f"備份資料夾裡沒有可以還原的備份，刪除後再執行：{', '.join(useless)}")
+    return "\n".join(out) or None
 
 
 def _write_backup(gitdir: Path, saved: dict) -> Path:
@@ -554,7 +729,9 @@ def _write_backup(gitdir: Path, saved: dict) -> Path:
             (backup / str(n)).write_bytes(old[0])
             manifest[rel] = {"copy": str(n), "mode": old[1]}
         text = json.dumps({"files": manifest}, ensure_ascii=False, indent=2)
-        (backup / "manifest.json").write_bytes(text.encode("utf-8", errors="backslashreplace"))
+        # 寫完才換成正式檔名：有 manifest.json 就代表備份完整
+        (backup / "manifest.tmp").write_bytes(text.encode("utf-8", errors="backslashreplace"))
+        os.replace(backup / "manifest.tmp", backup / "manifest.json")
     except BaseException as e:
         # 還沒套用任何修改，不完整的備份沒有用處
         if backup is not None:
@@ -637,10 +814,9 @@ def apply(page_dir: Path, round_: int, repo: Path, only: list[str] = ()) -> list
     top = _toplevel(repo)
     gitdir = _git_dir(top)
     # 先看殘留備份：上次中斷後工作目錄可能只套了一半
-    leftovers = sorted(str(p) for p in gitdir.glob(f"{_BACKUP_PREFIX}*"))
+    leftovers = _leftover_message(gitdir)
     if leftovers:
-        raise SourceError(f"發現之前套用留下的備份：{', '.join(leftovers)}\n"
-                          "工作目錄可能只套用了一部分。請依資料夾內的 manifest.json 確認或還原檔案，刪除該資料夾後再執行")
+        raise SourceError(leftovers)
     checks = check(page_dir, round_, repo)
     if only:
         unknown = [i for i in only if i not in {c.item for c in checks}]
@@ -658,10 +834,17 @@ def apply(page_dir: Path, round_: int, repo: Path, only: list[str] = ()) -> list
                           "請先讀備註（source.py check 會列出）；沒有要求修改的，"
                           "用 --only 列出這次要套用的全部 id")
 
-    patches = [(c.item, _patch_bytes(c.patch), patch_paths(c.patch, top)) for c in checks if c.patch is not None]
+    patches = [(c.item, _patch_bytes(c.patch), c.paths) for c in checks if c.patch is not None]
     if not patches:
         return []
 
+    located = [_locate(top, content, paths) for _, content, paths in patches]
+    shared = {path for a, b in itertools.combinations(patches, 2) for path in set(a[2]) & set(b[2])}
+    moved = {patch[0]: sorted(files) for patch, found in zip(patches, located) if (files := _moved(found) & shared)}
+    if moved:
+        files = "、".join(sorted(set(itertools.chain(*moved.values()))))
+        raise SourceError(f"修改檔和目前的原始碼對不上，沒有套用任何修改：{', '.join(moved)}\n"
+                          f"{files} 在修改檔做好之後改過；請用目前的原始碼重做這些項目的修改檔與截圖，列入下一輪")
     lost = _lost_additions(top, patches)
     if lost:
         names = [patches[n][0] for n in sorted({n for i, j, _ in lost for n in (i, j)})]
@@ -676,19 +859,22 @@ def apply(page_dir: Path, round_: int, repo: Path, only: list[str] = ()) -> list
     backup = _write_backup(gitdir, saved)
     try:
         r = _run(top, [*_APPLY, "-"], data)
+        misplaced = [] if r.returncode else _misplaced(top, located, saved)
     except BaseException:
         message = _roll_back(top, saved, new_dirs, backup)
         if message:
             print(message, file=sys.stderr)
         raise
-    if r.returncode == 0:
-        _remove_backup(backup)
+    if r.returncode == 0 and not misplaced:
+        _remove_backup(backup, applied=True)
         return [iid for iid, _, _ in patches]
 
     stderr = _text(r.stderr).strip()
     message = _roll_back(top, saved, new_dirs, backup)
     if message:
         raise SourceError(f"{message}\n{stderr}")
+    if misplaced:
+        raise SourceError(f"沒有套用任何修改：git 放的位置和修改檔的行號不同，已還原：{'、'.join(misplaced)}")
     conflicts = _unfit(top, patches)
     if conflicts:
         raise SourceError(_CONFLICT + ", ".join(conflicts))

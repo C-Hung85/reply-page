@@ -327,7 +327,7 @@ def test_shots_round_trip(_browser, tmp_path): ...
 - [ ] **Step 2: 執行 `uv run pytest tests/test_shots_e2e.py tests/test_merge.py tests/test_docs.py -q`，預期新測試 FAIL**
 - [ ] **Step 3: 實作**
   - `SKILL.md` 依規格第 9 節更新，並修改：資料夾結構加 `shots/`、`proposals/`；九步流程中的出題、建置、發布、套用；`approve` 的 `before`／`after` 必填規則；`https://` 圖片在 Artifact 的限制（標明依據官方說明）。
-  - 產生修改檔的指令寫成 `git diff --binary --no-renames --no-ext-diff --no-textconv --src-prefix=a/ --dst-prefix=b/ HEAD --output=<檔案>`。
+  - 產生修改檔的指令寫成 `git diff -U3 --binary --no-renames --no-ext-diff --no-textconv --src-prefix=a/ --dst-prefix=b/ HEAD --output=<檔案>`。
   - 套用步驟寫成：`source.py check` → `source.py apply` → 重截並看圖。
   - 範例新增 `a-banner`（`approve`，兩個視角），`format` 改為 `/2`；圖用 `shoot.py` 對範例用的示意 HTML 產生，合計不超過 200 KB。`examples/README.md` 說明複製範例時要連同 `shots/`、`proposals/`。
   - 現有 `tests/test_e2e.py` 改為複製整個範例資料夾，並依新項目更新數量；原五項的斷言不變。

@@ -45,5 +45,5 @@ def test_skill_md_diff_command_matches_source():
     """文件裡每一處產生修改檔的指令都和 source.py 提示的相同。"""
     text = SKILL.read_text(encoding="utf-8")
     options = source._DIFF_COMMAND.removeprefix("git diff ")
-    found = re.findall(r"diff (--binary[^`\n]*?) --output=", text)
+    found = re.findall(r"diff (-[^`\n]*?) --output=", text)
     assert found == [options, options]

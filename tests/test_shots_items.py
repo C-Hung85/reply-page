@@ -109,40 +109,46 @@ def source_without_shots(data, page):
     del by_id(data, "a-1")["shots"]
 
 
-@pytest.mark.parametrize("mutate, iid", [
-    (lambda d, p: d.update(format="reply-page/1"), "a-1"),
-    (lambda d, p: by_id(d, "a-1").update(shots=[]), "a-1"),
-    (lambda d, p: shot(d).pop("label"), "a-1"),
-    (lambda d, p: shot(d, n=1).update(label="手機"), "a-1"),
-    (lambda d, p: shot(d).update(caption=3), "a-1"),
-    (lambda d, p: shot(d).update(layout="grid"), "a-1"),
-    (lambda d, p: shot(d).pop("after"), "a-1"),
-    (lambda d, p: shot(d).update(options={}), "a-1"),
-    (lambda d, p: shot(d, "c-1").update(after=shot(d, "c-1")["before"]), "c-1"),
-    (lambda d, p: shot(d, "c-1")["options"].pop("split"), "c-1"),
-    (lambda d, p: shot(d, "c-1")["options"].update(extra=shot(d, "c-1")["before"]), "c-1"),
-    (supply_shots, "s-1"),
-    (set_image("https://example.org/a.png"), "a-1"),
-    (outside_image, "a-1"),
-    (set_image("missing.png"), "a-1"),
-    (gif_image, "a-1"),
-    (lambda d, p: by_id(d, "a-1").pop("source"), "a-1"),
-    (source_without_shots, "a-1"),
-    (lambda d, p: by_id(d, "a-1").update(source={"before": None}), "a-1"),
-    (lambda d, p: by_id(d, "a-1")["source"].update(after=None), "a-1"),
-    (lambda d, p: by_id(d, "c-1")["source"].pop("split"), "c-1"),
-    (set_source("patch_hash", "A" * 64), "a-1"),
-    (set_source("base_hash", "0" * 63), "a-1"),
-    (lambda d, p: patch_file(d, p).unlink(), "a-1"),
-    (lambda d, p: patch_file(d, p).write_bytes(b"changed"), "a-1"),
-    (set_source("patch", "../x.patch"), "a-1"),
-    (lambda d, p: by_id(d, "a-1").pop("after"), "a-1"),
+def outside_patch(data, page):
+    (page.parent / "x.patch").write_bytes(patch_file(data, page).read_bytes())
+    set_source("patch", "../x.patch")(data, page)
+
+
+@pytest.mark.parametrize("mutate, iid, message", [
+    (lambda d, p: d.update(format="reply-page/1"), "a-1", "有 shots 時 format 必須是 reply-page/2"),
+    (lambda d, p: by_id(d, "a-1").update(shots=[]), "a-1", "shots 必須是非空清單"),
+    (lambda d, p: shot(d).pop("label"), "a-1", "需要 label"),
+    (lambda d, p: shot(d, n=1).update(label="手機"), "a-1", "label 重複：手機"),
+    (lambda d, p: shot(d).update(caption=3), "a-1", "caption 必須是文字"),
+    (lambda d, p: shot(d).update(layout="grid"), "a-1", "layout 只能是 side 或 stack"),
+    (lambda d, p: shot(d).pop("after"), "a-1", "每組要有 before 與 after"),
+    (lambda d, p: shot(d).update(options={}), "a-1", "不可有 options"),
+    (lambda d, p: shot(d, "c-1").update(after=shot(d, "c-1")["before"]), "c-1", "不可有 after"),
+    (lambda d, p: shot(d, "c-1")["options"].pop("split"), "c-1", "shots 每組要有 options 且恰好涵蓋全部選項 id"),
+    (lambda d, p: shot(d, "c-1")["options"].update(extra=shot(d, "c-1")["before"]), "c-1",
+     "shots 每組要有 options 且恰好涵蓋全部選項 id"),
+    (supply_shots, "s-1", "supply 項不可有 shots"),
+    (set_image("https://example.org/a.png"), "a-1", "before 圖片只接受本機檔案"),
+    (outside_image, "a-1", "before 圖片必須在頁面資料夾內"),
+    (set_image("missing.png"), "a-1", "before 圖片檔案不存在：missing.png"),
+    (gif_image, "a-1", "before 圖片只接受 PNG、JPEG 或 WebP"),
+    (lambda d, p: by_id(d, "a-1").pop("source"), "a-1", "有 shots 就必須有 source"),
+    (source_without_shots, "a-1", "沒有 shots 時不可有 source"),
+    (lambda d, p: by_id(d, "a-1").update(source={"before": None}), "a-1", "source 只能有 after"),
+    (lambda d, p: by_id(d, "a-1")["source"].update(after=None), "a-1", "source.after 必須是物件"),
+    (lambda d, p: by_id(d, "c-1")["source"].pop("split"), "c-1", "source 要恰好涵蓋全部選項 id"),
+    (set_source("patch_hash", "A" * 64), "a-1", "patch_hash 缺少或格式不對"),
+    (set_source("base_hash", "0" * 63), "a-1", "base_hash 缺少或格式不對"),
+    (lambda d, p: patch_file(d, p).unlink(), "a-1", "修改檔不存在"),
+    (lambda d, p: patch_file(d, p).write_bytes(b"changed"), "a-1", "修改檔內容與 patch_hash 不符"),
+    (outside_patch, "a-1", "patch 必須是頁面資料夾內的相對路徑"),
+    (lambda d, p: by_id(d, "a-1").pop("after"), "a-1", "approve 項缺少 after"),
 ])
-def test_invalid_shots_report_errors(shots_page, mutate, iid):
+def test_invalid_shots_report_errors(shots_page, mutate, iid, message):
     data = load(shots_page)
     mutate(data, shots_page)
     errors = errors_of(data, shots_page)
-    assert any(iid in e for e in errors), errors
+    assert any(iid in e and message in e for e in errors), errors
 
 
 def test_missing_hash_points_to_stamp(shots_page):
@@ -195,6 +201,20 @@ def test_hash_tracks_shots(shots_page, mutate):
     base = item_hash(item, shots_page)
     mutate(item, shots_page)
     assert item_hash(item, shots_page) != base
+
+
+def test_hash_tracks_option_images_and_null_source(shots_page):
+    data = load(shots_page)
+    item = by_id(data, "c-1")
+    base = item_hash(item, shots_page)
+    split = item["source"]["split"]
+    item["source"]["split"] = None
+    without_change = item_hash(item, shots_page)
+    assert without_change != base
+    item["source"]["split"] = split
+    assert item_hash(item, shots_page) == base
+    (shots_page / item["shots"][0]["options"]["split"]).write_bytes(b"different bytes")
+    assert item_hash(item, shots_page) not in (base, without_change)
 
 
 def test_hash_ignores_layout_and_paths(shots_page):

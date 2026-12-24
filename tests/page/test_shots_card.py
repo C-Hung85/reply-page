@@ -548,3 +548,62 @@ def test_narrow_switching_between_clipped_and_whole(browser_page, make):
     assert clipping(p, "before") == CLIPPED and clipping(p, "after") == WHOLE
     b, a = boxes(p, "p-1", ["before", "after"])
     assert b["y"] == a["y"]
+
+
+def frame_place(p, iid, key):
+    """圖與圖框的左緣和寬度。"""
+    b = box(p, iid, key)
+    f = ver(p, iid, key).locator(".rp-frame").bounding_box()
+    return [round(v, 1) for v in (b["x"], b["width"], f["x"], f["width"])]
+
+
+@pytest.mark.parametrize("before, after, clipped", [
+    ((390, 844), (390, 2000), [True, True]),
+    ((390, 2000), (390, 844), [True, True]),
+    ((390, 300), (390, 2000), [False, True]),    # 很矮的圖沒有被裁掉，沒有提示
+    ((1280, 1200), (1280, 3000), [False, True]),
+    ((390, 844), (390, 900), [False, False]),    # 都不是長圖：照高度縮小，整張顯示
+    ((390, 844), (390, 300), [False, False]),    # 高度差很多，邊框不影響寬度
+])
+def test_versions_of_a_view_share_width_and_position(browser_page, make, before, after, clipped):
+    p = browser_page
+    make([approve()], {"p-1": {}}, width=NARROW, files={**after_image(before, "before"), **after_image(after)})
+    boxes(p, "p-1", ["before", "after"])
+    places = []
+    for key, cut in zip(("before", "after"), clipped):
+        shot(p, "p-1").locator(f'button[data-show="{key}"]').click()
+        assert clipping(p, key) == (CLIPPED if cut else WHOLE)
+        places.append(frame_place(p, "p-1", key))
+    assert all(abs(x - y) <= .2 for x, y in zip(*places)), places
+
+
+@pytest.mark.parametrize("before, after", [((390, 844), (390, 300)), ((1280, 1200), (1280, 400))])
+def test_very_different_heights_share_width_on_desktop(browser_page, make, before, after):
+    p = browser_page
+    make([approve()], {"p-1": {}}, tweak=stacked, files={**after_image(before, "before"), **after_image(after)})
+    boxes(p, "p-1", ["before", "after"])
+    b, a = frame_place(p, "p-1", "before"), frame_place(p, "p-1", "after")
+    assert all(abs(x - y) <= .2 for x, y in zip(b, a)), (b, a)
+    assert box(p, "p-1", "before")["height"] <= 420.5
+
+
+@pytest.mark.parametrize("layout", ["side", "stack"])
+def test_versions_of_a_view_share_width_on_desktop(browser_page, make, layout):
+    p = browser_page
+    make([approve()], {"p-1": {}}, files={**after_image((390, 844), "before"), **after_image((390, 2000))},
+         tweak=lambda d: d["items"][0]["shots"][0].update(layout=layout))
+    b, a = boxes(p, "p-1", ["before", "after"])
+    assert b["width"] == a["width"] > 300
+    assert (b["y"] == a["y"]) if layout == "side" else (b["x"] == a["x"])
+
+
+def test_one_long_option_sets_the_rule_for_all(browser_page, make):
+    """長圖不管第幾個載入，同一視角的其他版本都跟著；別的視角不受影響。"""
+    p = browser_page
+    sizes = {"before": (390, 844), "a": (390, 844), "b": (390, 2000), "c": (390, 700)}
+    make([choose()], {"c-1": {"labels": ("手機", "另一頁"), "size": (390, 844)}}, width=NARROW,
+         files={f"shots/r1/c-1/0.{k}.png": png(k, *size) for k, size in sizes.items()})
+    keys = ["before", "opt:a", "opt:b", "opt:c"]
+    boxes(p, "c-1", keys)
+    assert len({tuple(frame_place(p, "c-1", k)) for k in keys}) == 1
+    assert box(p, "c-1", "opt:a", 1)["height"] <= 421
