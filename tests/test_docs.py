@@ -240,3 +240,16 @@ def test_readme_install_starts_with_a_prompt_to_paste():
     for word in (f"git clone {repo}", "cd reply-page", "docs.astral.sh/uv", "--target agents", "--force",
                  "git pull", "$reply-page", "/reply-page"):
         assert word in section, word
+
+
+def test_local_receiver_is_opt_in_and_only_read_when_asked():
+    skill = SKILL.read_text(encoding="utf-8")
+    [line] = [x for x in skill.split("\n") if "local-receiver.md" in x]
+    assert "使用者要求" in line and "不要主動" in line
+    guide = (REFERENCES / "local-receiver.md").read_text(encoding="utf-8")
+    assert len(guide.splitlines()) <= 60
+    for word in ("receive.py", "run_in_background", "require_escalated", "IsDaemon:false", "WaitMsBeforeAsync:500",
+                 "填好了", "不要輪詢", "readback.py", "merge.py", "TIMEOUT", "不繞過"):
+        assert word in guide, word
+    readme = (ROOT / "README.md").read_text(encoding="utf-8")
+    assert "接收程式" in readme and "預設不開" in readme

@@ -20,7 +20,7 @@
 
 ### 重點特色
 
-- **預設不用開 server**：回覆頁是一個 HTML 檔，雙擊就能離線填。不占電腦資源，也不必擔心 server 當掉。
+- **預設不用開 server**：回覆頁是一個 HTML 檔，雙擊就能離線填。不占電腦資源，也不必擔心 server 當掉。想省掉下載或貼回時，可以請 agent 開一個接收程式：收到一份回覆就關閉，預設不開。
 - **一題一張卡片**：核准、選方案或補資料，都附上背景說明與圖片，需要時加備註。
 - **慢慢填也不會丟**：每答一題就暫存，隔天再回來繼續。
 - **看圖比較**：網頁改動可以附原版／新版或多個方案的截圖。
@@ -142,7 +142,7 @@ skill/               安裝內容
   hosting/sites/     發布到 ChatGPT Sites 用的後端
   scripts/           build.py、readback.py、merge.py、fingerprint.py、source.py（修改檔核對與套用，需要 git）
                      與共用模組（只用標準函式庫）；shoot.py（截圖，需要 Playwright 與 Edge 或 Chrome）；
-                     site_pack.py、site_pull.cjs（ChatGPT Sites 的發布與讀回）
+                     site_pack.py、site_pull.cjs（ChatGPT Sites 的發布與讀回）；receive.py（選用的一次性接收）
   examples/          items.example.json、示意截圖與說明
 presets/             三份現成的 DESIGN.md，不會跟著 skill 安裝
 tools/install.py     安裝到 ~/.claude/skills 或 ~/.agents/skills
