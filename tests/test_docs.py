@@ -170,6 +170,15 @@ def test_skill_md_covers_designs_and_layout_requests():
     assert re.search(r"^\| `layout` \|", text, re.M)
 
 
+def test_skill_md_designs_a_look_only_when_asked():
+    text = SKILL.read_text(encoding="utf-8").split("\n## 外觀")[1].split("\n## ")[0]
+    [asked] = re.findall(r"^\d\. (.*設計一份.*)$", text, re.M)
+    assert asked.startswith("使用者要你設計")
+    [silent] = re.findall(r"^\d\. (使用者沒提外觀.*)$", text, re.M)
+    for phrase in ("不用問", "不要自己設計", "內建外觀"):
+        assert phrase in silent, phrase
+
+
 def test_documented_preview_job_uses_no_page_internals():
     text = DESIGN_REFERENCE.read_text(encoding="utf-8")
     [job] = re.findall(r"^```json\n(.*?)^```$", text, re.M | re.S)

@@ -39,16 +39,18 @@ uv run --no-project python -I tools/install.py --dest DIR # 安裝到別處
 
 放一份 `DESIGN.md`，就能換掉回覆頁的顏色、字體、圓角、間距，以及卡片、按鈕等元件的樣式。操作位置與內容順序不變。格式沿用開放的 [DESIGN.md](https://github.com/google-labs-code/design.md)，只支援其中一部分；可用的名稱與範例見 `skill/references/design.md`。
 
-| 放在哪裡 | 作用 |
+| 想要 | 怎麼做 |
 |---|---|
-| 頁面資料夾 | 只用在那一份頁面，優先 |
-| 安裝好的 skill 資料夾（預設 `~/.claude/skills/reply-page/DESIGN.md`） | 個人預設，用在沒有自己 `DESIGN.md` 的頁面；更新 skill 時不會被覆寫 |
+| 用內建外觀 | 什麼都不用做 |
+| 只有這一頁換外觀 | 告訴 agent 要用哪一份，例如「這頁用 `presets/mist/DESIGN.md`」 |
+| 以後每一頁都用同一份 | 複製到 `~/.claude/skills/reply-page/DESIGN.md`（個人預設；更新 skill 時不會被覆寫） |
+| 替這一頁設計新的風格 | 請 agent 設計 |
 
-兩處都沒有時，`build.py` 用內建外觀；由 agent 製作頁面時，agent 會替那一頁設計一份，要內建外觀就直接告訴它。`skill/` 裡不附 `DESIGN.md`，誤放了也不會被安裝。
+某一頁自己的 `DESIGN.md` 由 agent 存在那一頁的資料夾，優先於個人預設；之後想微調就改那一份，下一輪生效。`skill/` 裡不附 `DESIGN.md`，誤放了也不會被安裝。
 
 ### 現成的設計
 
-`presets/` 有三份可以直接用的 `DESIGN.md`。它們**預設不啟用，也不會跟著 skill 安裝**；要用哪一份，就把它複製到上表的其中一個位置，例如設成個人預設：
+`presets/` 有三份可以直接用的 `DESIGN.md`。它們**預設不啟用，也不會跟著 skill 安裝**；要用哪一份，就照上表告訴 agent，或設成個人預設：
 
 ```bash
 cp presets/mist/DESIGN.md ~/.claude/skills/reply-page/DESIGN.md

@@ -253,8 +253,8 @@ def build_page(page_dir: Path, items_path: Path | None = None, out: Path | None 
         design_lines.insert(0, _design_line(design_name, scheme))
         project = _project_design(page_dir) if design is None and design_path is None else None
         if project:
-            warnings.append(f"專案根目錄有 {project}，沒有自動套用；要用就複製到頁面資料夾，"
-                            "確定用內建外觀就加 --design none")
+            warnings.append(f"專案根目錄有 {project}，沒有自動套用，這一頁用內建外觀；"
+                            "交付時告訴使用者，他要用再複製到頁面資料夾")
         payload = json.dumps(page_data, ensure_ascii=False).replace("<", "\\u003c")
         # 先放外觀、最後放資料：題目文字裡的外觀槽字樣才會原樣保留
         html = template.replace(DESIGN_SLOT, css, 1).replace(SLOT, payload, 1).encode("utf-8")
