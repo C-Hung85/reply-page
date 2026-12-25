@@ -180,7 +180,8 @@ def test_edits_during_and_after_send_stay_unexported(browser_page, page_html, tm
     _answer_all(p)
     p.locator("#rp-send").wait_for()
     p.evaluate("""() => { document.getElementById("rp-send").click(); RP.setReply("a-1", { note: "送出途中改的" }); }""")
-    _msg(p, "已送出（")
+    _msg(p, "已送出，但送出途中改的內容還沒送到")
+    assert "可以關閉" not in p.locator("#rp-tool-msg").inner_text()
     t.join(5)
     assert "尚未匯出" in p.locator("#rp-status").inner_text()
 
@@ -205,3 +206,50 @@ def test_hosted_page_never_loads_it(browser_page, page_html, tmp_page):
         s.shutdown()
     assert browser_page.locator("#rp-send").is_hidden()
     assert not [x for x in seen if "receiver" in x]
+
+
+@pytest.mark.parametrize("answer", [b"<html>ok</html>", b'{"ok": true}', b'{"ok": true, "page": "other", "round": 1}'])
+def test_another_program_on_the_port_is_not_success(browser_page, page_html, tmp_page, answer):
+    class H(http.server.BaseHTTPRequestHandler):
+        def do_OPTIONS(self):
+            self.do_POST()
+
+        def do_POST(self):
+            self.rfile.read(int(self.headers.get("Content-Length") or 0))
+            self.send_response(200)
+            for k in ("Origin", "Headers", "Methods"):
+                self.send_header(f"Access-Control-Allow-{k}", {"Origin": "*", "Methods": "*"}.get(k, "content-type, x-reply-token"))
+            self.end_headers()
+            self.wfile.write(answer)
+
+        def log_message(self, *_):
+            pass
+
+    with http.server.ThreadingHTTPServer(("127.0.0.1", 0), H) as s:
+        threading.Thread(target=s.serve_forever, daemon=True).start()
+        _sidecar(tmp_page, port=s.server_port)
+        p = browser_page
+        p.goto(page_html)
+        set_name(p)
+        _answer_all(p)
+        p.click("#rp-send")
+        _msg(p, FAILED)
+        assert "尚未匯出" in p.locator("#rp-status").inner_text()
+        s.shutdown()
+
+
+def test_button_leaves_when_receiver_goes_during_a_send(browser_page, page_html, tmp_page):
+    _sidecar(tmp_page)
+    p = browser_page
+    p.goto(page_html)
+    set_name(p)
+    _answer_all(p)
+    p.locator("#rp-send").wait_for()
+    p.evaluate("""() => { window.fetch = () => new Promise((_, no) => { window.failSend = no; }); }""")
+    (tmp_page / ".receiver/receiver.js").unlink()
+    # 視窗取得焦點的載入先開始，送出後才結束
+    p.evaluate("""() => { window.dispatchEvent(new Event("focus")); document.getElementById("rp-send").click(); }""")
+    _settled(p)
+    p.evaluate("failSend(new Error('x'))")
+    _msg(p, FAILED)
+    p.locator("#rp-send").wait_for(state="hidden")

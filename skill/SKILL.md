@@ -85,7 +85,7 @@ decisions-r<n>.md/.json  merge 產生的決定紀錄
 | 其他 | 本機檔 | 沒有 | |
 
 - **本機檔**：把 `review.html` 交給填寫者（直接傳送或 commit 進 repo）。對方雙擊開啟、輸入姓名、填寫、按「下載回覆檔」；下載不保證存好，也可以按「複製全文」貼回來，貼回的文字存成 `.json` 再交給 `readback`。沒填姓名時頁面不讓下載、複製或顯示全文。
-- 使用者要求本機檔自動送回（不想下載或貼回）時，才讀 [references/local-receiver.md](references/local-receiver.md)；不要主動提議或啟動。
+- 使用者要求用本機檔、又要自動送回時，才讀 [references/local-receiver.md](references/local-receiver.md)；不要主動提議或啟動。
 - `build` 印「只能用本機檔案」，或沒有上表說的工具時，只能用本機檔。
 - 使用者主動要求自己架設長期共用的網站時，才讀 [references/hosting-hub.md](references/hosting-hub.md)；不要主動提議。
 

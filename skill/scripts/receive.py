@@ -1,7 +1,7 @@
 """一次性接收：等這台電腦上的回覆頁按「送出給 agent」，存好一份就結束。
 
 用法：receive.py <頁面資料夾> [--hours 8]
-結束碼：0 收到、1 用法或頁面錯誤、2 逾時、3 無法開連接埠
+結束碼：0 收到、1 用法或頁面錯誤、2 逾時、3 無法開連接埠、4 被同一頁新的接收程式取代
 """
 import argparse
 import hmac
@@ -10,6 +10,7 @@ import os
 import secrets
 import sys
 import threading
+import time
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 
@@ -20,6 +21,8 @@ from rp_replies import (LIMITS, ReplyError, load_snapshot, parse_reply_file, rep
 from site_pack import SiteError, page_info  # noqa: E402
 
 DIR = ".receiver"
+CHECK = 2  # 每隔幾秒看 receiver.js 有沒有被新的接收程式換掉
+FALLBACK = "請用頁面上的「下載回覆檔」或「複製全文」"
 
 
 class Server(ThreadingHTTPServer):
@@ -31,6 +34,7 @@ class Server(ThreadingHTTPServer):
         self.token = secrets.token_urlsafe(32)
         self.folder: Path | None = None
         self.snapshot: dict = {}
+        self.answer: dict = {}  # 成功的回應；頁面用它確認是自己的接收程式
         self.lock = threading.Lock()
         self.saved: Path | None = None
         self.answered = False
@@ -49,7 +53,7 @@ class Handler(BaseHTTPRequestHandler):
     timeout = 10  # 每條連線的讀寫逾時（秒）
 
     def _reply(self, status: int, error: str = "") -> None:
-        body = json.dumps({"error": error} if error else {"ok": True}).encode("ascii")
+        body = json.dumps({"error": error} if error else self.server.answer).encode("ascii")
         self.send_response(status)
         self._cors()
         self.send_header("Content-Type", "application/json")
@@ -92,13 +96,14 @@ class Handler(BaseHTTPRequestHandler):
         try:
             reply = parse_reply_file(body)
             validate_reply(reply, self.server.snapshot)
-        except ReplyError:
+            name = reply_filename(reply)
+        except (ReplyError, ValueError):  # ValueError：無法編碼成 UTF-8 的文字
             return self._reply(400, "reply")
         with self.server.lock:
             if self.server.saved:
                 return self._reply(409, "already received")
             try:
-                self.server.saved = _write(self.server.folder / reply_filename(reply), body)
+                self.server.saved = _write(self.server.folder / name, body)
             except OSError as e:
                 print(f"存檔失敗：{e}", file=sys.stderr, flush=True)
                 return self._reply(500, "save")
@@ -121,38 +126,77 @@ def _write(path: Path, content: bytes) -> Path:
     return path
 
 
+def _discard(sidecar: Path, content: bytes) -> None:
+    """刪掉自己的 receiver.js；之後開的接收程式會換成它自己的，不動。"""
+    error = None
+    for _ in range(5):
+        try:
+            if sidecar.exists() and sidecar.read_bytes() == content:
+                sidecar.unlink()
+            return
+        except OSError as e:  # 防毒或同步程式可能暫時占住檔案
+            error = e
+            time.sleep(0.1)
+    print(f"注意：無法刪除 {sidecar}（{error}）；裡面的密碼已經失效", file=sys.stderr, flush=True)
+
+
+def _replaced(sidecar: Path, content: bytes) -> bool:
+    try:
+        return sidecar.read_bytes() != content
+    except OSError:
+        return False
+
+
 def serve(page_dir: Path, seconds: float) -> int:
-    page = page_info(page_dir)
-    if 'id="rp-send"' not in (page_dir / "review.html").read_text(encoding="utf-8"):
-        # 同一輪重新建置會沿用當時的頁面
-        print("這一輪的頁面是舊版 skill 建置的，沒有送出按鈕；請用頁面上的「下載回覆檔」或「複製全文」，下一輪起才能送出",
-              file=sys.stderr)
+    try:
+        page = page_info(page_dir)
+        snapshot = load_snapshot(page_dir, page["round"])
+        html = (page_dir / "review.html").read_text(encoding="utf-8")
+    except (OSError, ReplyError, SiteError) as e:
+        print(f"錯誤：{e}\n請先執行 build.py 正式建置這個頁面。", file=sys.stderr)
         return 1
-    snapshot = load_snapshot(page_dir, page["round"])
+    if 'id="rp-send"' not in html:
+        # 同一輪重新建置會沿用當時的頁面
+        print(f"這一輪的頁面是舊版 skill 建置的，沒有送出按鈕；{FALLBACK}，下一輪起才能送出", file=sys.stderr)
+        return 1
     try:
         server = Server()
     except OSError as e:
-        print(f"無法開連接埠：{e}\n請改用頁面上的「下載回覆檔」或「複製全文」。", file=sys.stderr)
+        print(f"無法開連接埠：{e}\n{FALLBACK}。", file=sys.stderr)
         return 3
+    replaced = False
     with server:
         folder = page_dir / DIR
         info = {"port": server.server_port, "token": server.token, "page": page["id"], "round": page["round"]}
         sidecar, content = folder / "receiver.js", f"window.RP_RECEIVER={json.dumps(info)};\n".encode("ascii")
-        folder.mkdir(exist_ok=True)
-        (folder / ".gitignore").write_text("*\n", encoding="utf-8", newline="\n")
+        server.answer = {"ok": True, "page": page["id"], "round": page["round"]}
         server.folder, server.snapshot = folder, snapshot
+        try:
+            folder.mkdir(exist_ok=True)
+            (folder / ".gitignore").write_text("*\n", encoding="utf-8", newline="\n")
+            _write(sidecar, content)
+        except OSError as e:
+            print(f"無法寫入 {folder}：{e}\n{FALLBACK}。", file=sys.stderr)
+            return 1
         threading.Thread(target=server.serve_forever, kwargs={"poll_interval": 0.1}, daemon=True).start()
         try:
-            _write(sidecar, content)
             print("READY：請在頁面按「送出給 agent」", flush=True)
-            server.done.wait(seconds)
+            end = time.monotonic() + seconds
+            while not replaced and (left := end - time.monotonic()) > 0:
+                if server.done.wait(min(CHECK, left)):
+                    break
+                replaced = _replaced(sidecar, content)
         finally:
             server.shutdown()
-            if sidecar.exists() and sidecar.read_bytes() == content:  # 之後開的接收程式會換成自己的
-                sidecar.unlink()
-        if server.saved:
-            print(f"RECEIVED {server.saved}", flush=True)
-            return 0
+            _discard(sidecar, content)
+        with server.lock:
+            saved = server.saved
+    if saved:
+        print(f"RECEIVED {saved}", flush=True)
+        return 0
+    if replaced:
+        print("REPLACED：同一頁又開了新的接收程式，由它接收", flush=True)
+        return 4
     print("TIMEOUT：沒有收到回覆", flush=True)
     return 2
 
@@ -171,11 +215,7 @@ def main(argv=None) -> int:
     ap.add_argument("page_dir", type=Path)
     ap.add_argument("--hours", type=_hours, default=8, help="最多等幾小時（預設 8）")
     a = ap.parse_args(argv)
-    try:
-        return serve(a.page_dir.resolve(), a.hours * 3600)
-    except (OSError, ReplyError, SiteError) as e:
-        print(f"錯誤：{e}\n請先執行 build.py 正式建置這個頁面。", file=sys.stderr)
-        return 1
+    return serve(a.page_dir.resolve(), a.hours * 3600)
 
 
 if __name__ == "__main__":

@@ -254,6 +254,7 @@ summary { cursor: pointer; min-height: 32px; padding: 4px 0; }
     sendBtn: "送出給 agent", sending: "正在送出…",
     sendMore: function (n) { return "還有 " + n + " 項沒填，再按一次就送出"; },
     sent: function (t) { return "已送出（" + t + "），可以關閉頁面"; },
+    sentPartly: "已送出，但送出途中改的內容還沒送到；請下載或複製，或請 agent 再開一次",
     sendFail: "送不出去，回覆還在這台電腦；請改用下載或複製",
     importLabel: "匯入先前的回覆檔",
     copied: "已複製", copyFailed: "無法自動複製，請從「顯示全文」手動複製",
@@ -1864,13 +1865,20 @@ summary { cursor: pointer; min-height: 32px; padding: 4px 0; }
         body: exportText(), signal: window.AbortSignal && AbortSignal.timeout ? AbortSignal.timeout(15000) : undefined
       }).then(function (res) {
         if (res.status !== 200) throw new Error("HTTP " + res.status);
+        return res.json();
+      }).then(function (r) {
+        // 接收程式當掉後，連接埠可能被別的程式用走：要確認回應的是這一頁的接收程式
+        if (!r || r.ok !== true || r.page !== data.page.id || r.round !== data.page.round) throw new Error("not ours");
         usedToken = to.token;
         target = null;
-        btn.hidden = true;
         // 送出途中又改過的內容沒有送到，維持「尚未匯出」
-        if (JSON.stringify(buildExport().replies) === before) markExported();
+        if (JSON.stringify(buildExport().replies) !== before) { toolMsg(STR.sentPartly); return; }
+        markExported();
         toolMsg(STR.sent(new Date().toLocaleString()));
-      }).catch(function () { toolMsg(STR.sendFail); }).then(function () { busy = btn.disabled = false; });
+      }).catch(function () { toolMsg(STR.sendFail); }).then(function () {
+        busy = btn.disabled = false;
+        btn.hidden = !target;
+      });
     });
     window.addEventListener("focus", look);
     look();

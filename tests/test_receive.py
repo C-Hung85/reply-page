@@ -8,6 +8,7 @@ import sys
 import threading
 import time
 from contextlib import contextmanager
+from pathlib import Path
 
 import pytest
 
@@ -70,7 +71,7 @@ def _post(info, body=b"{}", method="POST", path="/reply", drop=(), **headers):
             c.putheader(k, v)
     c.endheaders(body)
     r = c.getresponse()
-    r.read()
+    r.data = r.read()
     c.close()
     return r
 
@@ -204,3 +205,55 @@ def test_page_built_before_the_button_existed(page, capsys):
     assert receive.main([str(page), "--hours", "0.0001"]) == 1
     err = capsys.readouterr().err
     assert "下載回覆檔" in err and "build.py" not in err and not (page / ".receiver").exists()
+
+
+def test_cleanup_error_does_not_hide_the_reply(page, monkeypatch, capsys):
+    """receiver.js 被別的程式占住而刪不掉：回覆已經存好，照樣回報收到。"""
+    unlink = Path.unlink
+
+    def locked(self, *a, **k):
+        if self.name == "receiver.js":
+            raise PermissionError(32, "in use")
+        return unlink(self, *a, **k)
+
+    with running(page) as (info, codes, t):
+        monkeypatch.setattr(Path, "unlink", locked)
+        assert _post(info, _body(page)).status == 200
+        t.join(5)
+    out = capsys.readouterr()
+    assert codes == [0] and "RECEIVED" in out.out and "receiver.js" in out.err
+
+
+def test_unwritable_folder_does_not_suggest_building(page, capsys):
+    (page / ".receiver").write_text("a file, not a folder", encoding="utf-8")
+    assert receive.main([str(page), "--hours", "0.0001"]) == 1
+    err = capsys.readouterr().err
+    assert "build.py" not in err and "下載回覆檔" in err
+
+
+def test_answer_says_which_page_it_is(page):
+    """頁面靠這個確認回應的是自己的接收程式。"""
+    with running(page) as (info, _, t):
+        assert json.loads(_post(info, _body(page)).data) == {"ok": True, "page": info["page"], "round": 1}
+        t.join(5)
+
+
+def test_older_receiver_stops_when_replaced(page, monkeypatch, capsys):
+    monkeypatch.setattr(receive, "CHECK", 0.05)
+    codes = []
+    t = threading.Thread(target=lambda: codes.append(receive.serve(page, 20)), daemon=True)
+    t.start()
+    end = time.monotonic() + 5
+    while not _sidecar(page).exists():
+        assert time.monotonic() < end
+        time.sleep(0.01)
+    _sidecar(page).write_text("newer", encoding="utf-8")
+    t.join(5)
+    assert codes == [4] and _sidecar(page).read_text(encoding="utf-8") == "newer"
+    assert capsys.readouterr().out.splitlines()[-1].startswith("REPLACED")
+
+
+def test_text_that_cannot_be_encoded_is_refused(page):
+    with running(page) as (info, _, t):
+        body = _body(page).replace("小明".encode("utf-8"), b"\\ud800")
+        assert _post(info, body).status == 400 and _saved(page) == [] and t.is_alive()
