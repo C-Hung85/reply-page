@@ -272,6 +272,8 @@ def test_choosing_does_not_collapse(browser_page, make, width):
 def test_card_without_shots_still_collapses(browser_page, make, width):
     p = browser_page
     make([approve("n-1"), approve()], {"p-1": {}}, width=width)
+    p.evaluate("document.body.style.paddingTop = '900px'")  # 上方沒有空間可捲時不收合
+    card(p, "n-1").locator('button[data-choice="approve"]').scroll_into_view_if_needed()
     card(p, "n-1").locator('button[data-choice="approve"]').click()
     assert_toggle(p, "n-1", False)
     assert card(p, "n-1").locator(".rp-shots").count() == 0

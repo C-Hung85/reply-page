@@ -85,7 +85,9 @@ button {
 #rp-import { max-width: 100%; }
 #rp-import-report ul { margin: 4px 0; padding-left: 1.4em; }
 #rp-import-report .rp-report-head { font-weight: 600; margin: 6px 0 0; }
-button[aria-pressed="true"] { color: var(--on-fg); background: var(--on-bg); border: var(--on-border); box-shadow: var(--on-shadow); }
+/* 正在看的版本：和已選的答案用不同樣式。放大畫面的按鈕另有 box-shadow，所以兩個選擇器都要 */
+button[data-show][aria-pressed="true"], #rp-viewer button[data-show][aria-pressed="true"] { box-shadow: inset 0 0 0 2px var(--btn-fg); font-weight: 700; }
+button[aria-pressed="true"]:not([data-show]) { color: var(--on-fg); background: var(--on-bg); border: var(--on-border); box-shadow: var(--on-shadow); }
 button:focus-visible, input:focus-visible, textarea:focus-visible { outline: 3px solid var(--accent); outline-offset: 1px; }
 input[type=text] { max-width: 100%; min-height: 44px; padding: 6px 10px; color: var(--input-fg); background: var(--input-bg); border: var(--input-border); border-radius: var(--input-radius); }
 textarea { width: 100%; min-height: 64px; padding: 8px 10px; color: var(--input-fg); background: var(--input-bg); border: var(--input-border); border-radius: var(--textarea-radius); resize: vertical; }
@@ -513,6 +515,17 @@ summary { cursor: pointer; min-height: 32px; padding: 4px 0; }
     return fig;
   }
 
+  // 卡片收合、展開會推動按鈕：捲回來讓按下的按鈕留在原位，接著寫備註才不會寫到別題。
+  // 頁面上方沒有空間可捲時，改讓卡片保持展開
+  function keepInPlace(card, b, top) {
+    function moved() { return b.getBoundingClientRect().top - top; }
+    window.scrollBy(0, moved());
+    if (moved() < -2 && !card.hasAttribute("data-expanded")) {
+      card.setAttribute("data-expanded", "1");
+      syncToggle(card);
+      window.scrollBy(0, moved());
+    }
+  }
   // 選項按鈕（底部與截圖列內共用）；同一個 data-choice 的按鈕由 updateCard 同步
   function choiceButton(it, val, text) {
     var b = el("button", { type: "button", "data-choice": val, "aria-pressed": "false", text: text });
@@ -526,8 +539,7 @@ summary { cursor: pointer; min-height: 32px; padding: 4px 0; }
       if (hasShots(it) || val === "layout" || (common && !collapsed)) card.setAttribute("data-expanded", "1");
       var top = b.getBoundingClientRect().top;
       RP.setReply(it.id, { choice: cur === val ? "" : val });
-      // 收合按鈕出現或消失會推動下方內容，捲回來讓按下的按鈕留在原位
-      if (common) window.scrollBy(0, b.getBoundingClientRect().top - top);
+      keepInPlace(card, b, top);
       // 只在使用者自己選上時移動焦點；手機會因此開啟鍵盤
       if (val === "layout" && cur !== val) cards[it.id].querySelector('[data-field="note"]').focus();
     });

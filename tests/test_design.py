@@ -706,7 +706,7 @@ def test_every_text_pair_is_checked(tokens, label):
     assert any("淺色模式" in w and label in w and "4.5:1" in w for w in resolve_design(tokens).warnings)
 
 
-MARK = 'button[aria-pressed="true"]::before'
+MARK = 'button[aria-pressed="true"]:not([data-show])::before'
 FILLED = {"colors": {"background": "#eeeeee", "surface": "#ffffff", "on-surface": "#111111",
                      "primary": "#1a5fb4", "on-primary": "#ffffff"},
           "components": {"button": {"backgroundColor": "{colors.primary}", "textColor": "{colors.on-primary}"}}}

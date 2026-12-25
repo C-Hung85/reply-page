@@ -267,7 +267,7 @@ NAMED_COLOURS = {name: "#" + code for name, code in zip(_NAMES[::2], _NAMES[1::2
 # 只有套用設計時才加；內建外觀的連結沿用瀏覽器的顏色。連結只出現在卡片裡
 LINK_RULE = "a { color: var(--accent); }\n"
 # 已選與一般按鈕的底色不夠分明時才加。第二行讓讀屏不念符號（按鈕本身已有選取狀態），不支援的瀏覽器用第一行
-MARK_RULE = """button[aria-pressed="true"]::before {
+MARK_RULE = """button[aria-pressed="true"]:not([data-show])::before {
   content: "✓ ";
   content: "✓ " / "";
 }

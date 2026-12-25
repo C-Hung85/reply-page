@@ -419,7 +419,7 @@ def test_check_mark_fits_on_every_kind_of_selected_button(look, design, width):
       RP.refresh();
       document.querySelectorAll(".card").forEach(card => card.setAttribute("data-expanded", "1")); }""")
     settle(p)
-    selected = p.locator('.wrap button[aria-pressed="true"]').filter(visible=True)
+    selected = p.locator('.wrap button[aria-pressed="true"]:not([data-show])').filter(visible=True)
     assert selected.count() >= 6
     for iid in ("pick", "stack", "side", "plain-2", "answered"):
         assert p.locator(f'[data-id="{iid}"] button[data-choice][aria-pressed="true"]').filter(visible=True).count() >= 1, iid
@@ -435,8 +435,8 @@ def test_check_mark_fits_on_every_kind_of_selected_button(look, design, width):
     # 讀屏讀到的名稱沒有符號，選取狀態由 aria-pressed 表示
     assert p.locator('[data-id="answered"]').get_by_role("button", name="核准", exact=True, pressed=True).count() == 1
     open_viewer(p, "stack", "single")
-    marked = p.locator('#rp-viewer button[aria-pressed="true"]').filter(visible=True)
-    assert marked.count() >= 2 and all("✓" in b.evaluate(MARK) for b in marked.all())
+    marked = p.locator('#rp-viewer button[aria-pressed="true"]:not([data-show])').filter(visible=True)
+    assert marked.count() >= 1 and all("✓" in b.evaluate(MARK) for b in marked.all())
     close_viewer(p)
 
 
@@ -462,3 +462,26 @@ def test_content_order_is_the_same_as_the_built_in_look(look, design, width):
     built_in = look("", width).evaluate(ORDER)
     assert all(len(card) > 4 for card in built_in)
     assert look(DESIGNS[design], width).evaluate(ORDER) == built_in
+
+
+VIEWED = """e => { const c = getComputedStyle(e), m = getComputedStyle(e, "::before").content;
+  return { fill: c.backgroundColor, ring: c.boxShadow, weight: c.fontWeight, mark: m }; }"""
+
+
+@pytest.mark.parametrize("design", ["built-in", "high", "low", "low-outlined"])
+def test_viewed_version_does_not_look_like_the_answer(look, design):
+    """手機上切換版本的按鈕：看得出正在看哪一張，但和已選的答案不同樣式。"""
+    p = look(DESIGNS[design], 375)
+
+    def check(scope):
+        now = p.locator(f'{scope} button[data-show][aria-pressed="true"]').filter(visible=True).first.evaluate(VIEWED)
+        other = p.locator(f'{scope} button[data-show][aria-pressed="false"]').filter(visible=True).first.evaluate(VIEWED)
+        answer = p.locator(SELECTED).evaluate(VIEWED)
+        assert now["fill"] == other["fill"] != answer["fill"]
+        assert "inset" in now["ring"] and now["ring"] != other["ring"]
+        assert now["weight"] == "700" and now["mark"] == "none"
+
+    check('[data-id="stack"]')
+    open_viewer(p, "stack", "single")
+    check("#rp-viewer")
+    close_viewer(p)

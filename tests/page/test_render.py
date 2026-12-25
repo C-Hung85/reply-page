@@ -468,3 +468,36 @@ def test_collapsed_card_does_not_jump_open(browser_page, page_html):
     assert not card.locator(".rp-detail").is_visible()
     assert _click_choice(p, card, "discuss") == "note-a-1"
     assert not card.locator(".rp-detail").is_visible()
+
+
+def _expect_in_place(p, card, choice, iid):
+    before = card.locator(".choices").bounding_box()["y"]
+    assert _click_choice(p, card, choice) == f"note-{iid}"
+    p.wait_for_timeout(50)
+    assert abs(card.locator(".choices").bounding_box()["y"] - before) <= 2
+
+
+@pytest.mark.parametrize("anchor", ["none", "auto"])
+@pytest.mark.parametrize("width", [375, 1280])
+@pytest.mark.parametrize("iid,choice", [("a-1", "approve"), ("c-1", "opt:merge")])
+def test_note_stays_in_place_when_card_collapses(browser_page, page_html, iid, choice, width, anchor):
+    p = browser_page
+    card = _open_card(p, page_html, iid, width, anchor)
+    p.evaluate("document.body.style.paddingTop = '900px'")  # 上方留足夠的捲動空間
+    card.locator(".choices").evaluate("e => e.scrollIntoView({block: 'center'})")
+    _expect_in_place(p, card, choice, iid)
+    assert not card.locator(".rp-detail").is_visible()
+    _expect_in_place(p, card, choice, iid)  # 取消：展開，同樣不移位
+    assert card.locator(".rp-detail").is_visible()
+
+
+def test_card_stays_open_when_page_cannot_scroll_back(browser_page, page_html):
+    p = browser_page
+    p.set_viewport_size({"width": 1280, "height": 1400})
+    p.goto(page_html)
+    card = p.locator('[data-id="a-1"]')
+    assert p.evaluate("scrollY") == 0
+    # 整頁都在畫面內時完全不能捲動，按鈕會因收合按鈕出現而略為下移
+    assert _click_choice(p, card, "approve") == "note-a-1"
+    assert card.locator(".rp-detail").is_visible()
+    assert card.locator(".toggle").inner_text() == "收合"
