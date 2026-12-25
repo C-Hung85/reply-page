@@ -14,6 +14,15 @@ from deps import launch_edge  # noqa: E402
 FIXTURES = Path(__file__).parent / "fixtures"
 
 
+@pytest.fixture(autouse=True)
+def no_personal_design(monkeypatch, tmp_path_factory):
+    """個人預設的 DESIGN.md 指到不存在的檔案，結果才不受這台電腦影響。回傳這個路徑。"""
+    import build
+    path = tmp_path_factory.getbasetemp() / "no-skill" / "DESIGN.md"
+    monkeypatch.setattr(build, "SKILL_DESIGN", path)
+    return path
+
+
 @pytest.fixture
 def items_basic():
     return json.loads((FIXTURES / "items_basic.json").read_text(encoding="utf-8"))

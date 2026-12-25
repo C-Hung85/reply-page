@@ -4,17 +4,23 @@ import base64
 import json
 import mimetypes
 import os
+import re
 import sys
 from dataclasses import dataclass
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).parent))
 
+from rp_design import BUILT_IN, Design, DesignError, parse_design, resolve_design  # noqa: E402
 from rp_items import (SHOT_MIME, _is_local_src, is_https, item_hash, load_items, shot_images,  # noqa: E402
                       snapshot_hashes, validate_items)
 
 SLOT = "/*__RP_DATA__*/"
+DESIGN_SLOT = "/*__RP_DESIGN__*/"
 TEMPLATE = Path(__file__).resolve().parent.parent / "template.html"
+SKILL_DESIGN = TEMPLATE.parent / "DESIGN.md"  # 個人預設
+BUILT_IN_LOOK = "內建外觀"
+SCHEMES = {"auto": "跟著系統切換深淺", "light": "固定淺色", "dark": "固定深色"}
 MAX_IMAGE = 5 * 1024 * 1024
 MiB = 1024 * 1024
 # 產生的 HTML 超過 ARTIFACT_LIMIT 只能用本機檔案（Artifact 上限 16 MiB）；
@@ -38,6 +44,7 @@ class BuildResult:
     warnings: list[str]
     html_bytes: int
     delivery: str  # "any"：Artifact 或本機檔案；"local"：只能用本機檔案
+    design_lines: list[str]  # 要印出的外觀說明
 
 
 def _data_uri(src: str, mime: str, item_id: str, page_dir: Path, sizes: list, errors: list[str]) -> str:
@@ -80,9 +87,84 @@ def _check_snapshot_hashes(snap_dir: Path, new: dict, rnd: int) -> None:
         raise BuildError([f"第 {rnd} 輪快照的項目指紋與目前不同（例如本機圖片被換掉）；{hint}"])
 
 
+def _find_design(page_dir: Path, design: Path | str | None) -> tuple[Path | None, str]:
+    """(要用的 DESIGN.md, 給使用者看的名稱)；用內建外觀時路徑是 None。"""
+    if design == "none":
+        return None, BUILT_IN_LOOK
+    if design is not None:
+        if not Path(design).is_file():
+            raise BuildError([f"--design 指定的檔案不存在：{design}"])
+        return Path(design), str(design)
+    for path, name in ((page_dir / "DESIGN.md", "頁面資料夾的 DESIGN.md"),
+                       (SKILL_DESIGN, "skill 資料夾的 DESIGN.md")):
+        if path.is_file():
+            return path, name
+    return None, BUILT_IN_LOOK
+
+
+def _load_design(path: Path, name: str) -> tuple[bytes, Design]:
+    """(檔案原樣, 檢查過的外觀)。"""
+    try:
+        raw = path.read_bytes()
+        return raw, resolve_design(parse_design(raw.decode("utf-8")))
+    except OSError as e:
+        raise BuildError([f"無法讀取 {name}：{e}"])
+    except UnicodeDecodeError:
+        raise BuildError([f"{name} 不是 UTF-8 編碼，請另存成 UTF-8"])
+    except DesignError as e:
+        raise BuildError([f"{name} 不能用：{e}"])
+
+
+def _comparable(path: Path | None) -> bytes | None:
+    """比對用的內容，不計 BOM 與換行差異。沒有檔案是 None；讀不到時是空的，視為不同。"""
+    if path is None or not path.is_file():
+        return None
+    try:
+        return path.read_bytes().removeprefix(b"\xef\xbb\xbf").replace(b"\r\n", b"\n")
+    except OSError:
+        return b""
+
+
+def _page_scheme(html: bytes) -> str | None:
+    """已產生的頁面是跟著系統還是固定深淺，由頁面裡的外觀樣式判斷；看不出來時是 None。"""
+    style = re.search(rb'<style id="rp-design">(.*?)</style>', html, re.S)
+    if not style:
+        return None
+    if b"@media (prefers-color-scheme: dark)" in style[1]:
+        return "auto"
+    fixed = re.search(rb"color-scheme: (light|dark);", style[1])
+    return fixed[1].decode("ascii") if fixed else None
+
+
+def _design_line(name: str, scheme: str | None) -> str:
+    return f"外觀：{name}" + (f"，{SCHEMES[scheme]}" if scheme else "")
+
+
+def _preview_lines(design: Design) -> list[str]:
+    rows = [f"  {label}：{source}" for label, source in design.sources if source != BUILT_IN]
+    return ["取自 DESIGN.md 或由它推算的部分（其餘是內建）：", *(rows or ["  （沒有）"]),
+            f"DESIGN.md 裡沒有用到的名稱：{'、'.join(design.unused) or '（沒有）'}"]
+
+
+def _project_design(page_dir: Path) -> Path | None:
+    """從頁面資料夾往上第一個含 .git 的資料夾裡的 DESIGN.md。"""
+    folder = page_dir.resolve()
+    for root in (folder, *folder.parents):
+        if (root / ".git").exists():
+            path = root / "DESIGN.md"
+            return path if root != folder and path.is_file() else None
+    return None
+
+
 def build_page(page_dir: Path, items_path: Path | None = None, out: Path | None = None,
-               jargon: list[str] = ()) -> BuildResult:
+               jargon: list[str] = (), design: Path | str | None = None,
+               preview: bool = False) -> BuildResult:
+    """design 是檔案路徑、"none"（內建外觀）或 None（依序尋找）。preview 只寫 preview.html，不碰快照。"""
     page_dir = Path(page_dir)
+    if preview:
+        if out:
+            raise BuildError(["--preview 固定輸出頁面資料夾的 preview.html，不能和 -o 一起用"])
+        out = page_dir / "preview.html"
     items_path = Path(items_path) if items_path else page_dir / "items.json"
     out = Path(out) if out else page_dir / "review.html"
 
@@ -99,12 +181,14 @@ def build_page(page_dir: Path, items_path: Path | None = None, out: Path | None 
     raw_items = items_path.read_bytes()
     snap_items = snap_dir / "items.json"
     snap_exists = snap_items.exists()
-    if snap_exists and snap_items.read_bytes() != raw_items:
+    if not preview and snap_exists and snap_items.read_bytes() != raw_items:
         raise BuildError([f"第 {rnd} 輪（round {rnd}）的快照已存在且內容不同；"
                           f"請先把 page.round 加一再建置"])
 
     page_data = {"format": data["format"], "page": data["page"],
                  "groups": data.get("groups", []), "items": []}
+    if preview:
+        page_data["preview"] = True
     sizes = []
     errors = []
     for item in data["items"]:
@@ -121,16 +205,41 @@ def build_page(page_dir: Path, items_path: Path | None = None, out: Path | None 
         warnings.append(PRIVACY)
 
     hashes = {i["id"]: i["hash"] for i in page_data["items"]}
-    if snap_exists:
+    design_path, design_name = _find_design(page_dir, design)
+    snap_design = snap_dir / "DESIGN.md"
+    raw_design = None
+    if snap_exists and not preview:
         # 同一輪沿用快照的頁面：發出後即使模板改了，這一輪看到的頁面不變
         _check_snapshot_hashes(snap_dir, hashes, rnd)
         html = (snap_dir / "review.html").read_bytes()
+        # 目前的 DESIGN.md 只比對、不解析：寫到一半的新設計不影響已發出的頁面
+        if _comparable(design_path) != _comparable(snap_design):
+            warnings.append("這一輪已經建置過，外觀沿用當時的；新的外觀從下一輪開始")
+        design_used = snap_design.is_file()
+        design_lines = [_design_line(f"這一輪快照的 DESIGN.md（rounds/r{rnd}/DESIGN.md）", _page_scheme(html))
+                        if design_used else _design_line(BUILT_IN_LOOK, "auto")]
     else:
         template = TEMPLATE.read_text(encoding="utf-8")
-        if SLOT not in template:
-            raise BuildError(["template.html 缺少資料槽"])
+        if SLOT not in template or DESIGN_SLOT not in template:
+            raise BuildError(["template.html 缺少資料槽或外觀槽"])
+        css, scheme, design_used = "", "auto", design_path is not None
+        design_lines = []
+        if design_used:
+            raw_design, look = _load_design(design_path, design_name)
+            css, scheme = look.css, look.scheme
+            warnings += look.warnings
+            if preview:
+                design_lines = _preview_lines(look)
+        design_lines.insert(0, _design_line(design_name, scheme))
         payload = json.dumps(page_data, ensure_ascii=False).replace("<", "\\u003c")
-        html = template.replace(SLOT, payload, 1).encode("utf-8")
+        # 先放外觀、最後放資料：題目文字裡的外觀槽字樣才會原樣保留
+        html = template.replace(DESIGN_SLOT, css, 1).replace(SLOT, payload, 1).encode("utf-8")
+
+    if design is None and design_path is None and not design_used:
+        project = _project_design(page_dir)
+        if project:
+            warnings.append(f"專案根目錄有 {project}，沒有自動套用；要用就複製到頁面資料夾，"
+                            "確定用內建外觀就加 --design none")
 
     if len(html) > HARD_LIMIT:
         raise BuildError([f"頁面大小 {len(html) / MiB:.1f} MiB 超過 {HARD_LIMIT / MiB:g} MiB 上限；請分頁"])
@@ -147,7 +256,9 @@ def build_page(page_dir: Path, items_path: Path | None = None, out: Path | None 
             warnings.append(f"{', '.join(https_ids)}：images 的 https:// 外部圖片發布成 Artifact 時不會顯示，請改用本機檔案")
 
     targets = [(out, html)]
-    if not snap_exists:
+    if not snap_exists and not preview:
+        # 沒有 items.json 的快照不算存在；上次中斷留下的 DESIGN.md 在它之前換掉或刪除
+        targets.append((snap_design, raw_design))
         # hashes.json 先於快照 review.html 寫入：merge 以它驗證這一輪的回覆
         hashes_json = (json.dumps(hashes, ensure_ascii=False, indent=2) + "\n").encode("utf-8")
         targets += [(snap_items, raw_items), (snap_dir / "hashes.json", hashes_json),
@@ -155,18 +266,24 @@ def build_page(page_dir: Path, items_path: Path | None = None, out: Path | None 
     tmps = []
     try:
         for target, content in targets:
+            if content is None:  # 刪除，不寫入
+                tmps.append((None, target))
+                continue
             target.parent.mkdir(parents=True, exist_ok=True)
             tmp = target.with_name(target.name + ".tmp")
             tmp.write_bytes(content)
             tmps.append((tmp, target))
         for tmp, target in tmps:
-            os.replace(tmp, target)
+            if tmp:
+                os.replace(tmp, target)
+            else:
+                target.unlink(missing_ok=True)
     finally:
         for tmp, _ in tmps:
-            if tmp.exists():
+            if tmp and tmp.exists():
                 tmp.unlink()
     return BuildResult(html_path=out, snapshot_dir=snap_dir, warnings=warnings,
-                       html_bytes=len(html), delivery=delivery)
+                       html_bytes=len(html), delivery=delivery, design_lines=design_lines)
 
 
 def main(argv=None) -> int:
@@ -177,16 +294,23 @@ def main(argv=None) -> int:
     ap.add_argument("--items", type=Path)
     ap.add_argument("-o", "--out", type=Path)
     ap.add_argument("--jargon", nargs="*", default=[])
+    ap.add_argument("--design", help="要套用的 DESIGN.md；none 表示用內建外觀。"
+                    "不指定時依序找頁面資料夾、skill 資料夾")
+    ap.add_argument("--preview", action="store_true",
+                    help="只產生 preview.html 供檢查外觀，不寫 review.html、不存快照")
     a = ap.parse_args(argv)
     try:
-        r = build_page(a.page_dir, a.items, a.out, a.jargon)
+        r = build_page(a.page_dir, a.items, a.out, a.jargon, a.design, a.preview)
     except BuildError as e:
         for line in e.errors:
             print(f"錯誤：{line}", file=sys.stderr)
         return 1
     print(r.html_path)
     how = "Artifact 或本機檔案" if r.delivery == "any" else "只能用本機檔案"
-    print(f"大小：{r.html_bytes / MiB:.1f} MiB；交付方式：{how}")
+    print(f"大小：{r.html_bytes / MiB:.1f} MiB；"
+          + ("預覽頁，不可交給填寫者" if a.preview else f"交付方式：{how}"))
+    for line in r.design_lines:
+        print(line)
     for w in r.warnings:
         print(f"警告：{w}")
     return 0

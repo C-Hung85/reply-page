@@ -2,6 +2,7 @@
 import json
 import shutil
 import subprocess
+import sys
 from pathlib import Path
 
 import pytest
@@ -167,3 +168,32 @@ def test_install_existing_needs_force_and_keeps_extras(tmp_path):
     assert (dest / "SKILL.md").read_text(encoding="utf-8") != "舊版"
     assert (dest / "mine.txt").is_file()
     assert "mine.txt" in r.stdout
+
+
+@pytest.fixture
+def install(monkeypatch):
+    monkeypatch.syspath_prepend(str(ROOT / "tools"))
+    import install
+    return install
+
+
+def test_skill_files_skip_only_the_top_level_design(install, tmp_path):
+    for name in ("SKILL.md", "DESIGN.md", "references/DESIGN.md", "scripts/__pycache__/a.pyc"):
+        (tmp_path / name).parent.mkdir(parents=True, exist_ok=True)
+        (tmp_path / name).write_text("x", encoding="utf-8")
+    assert {r.as_posix() for r in install.skill_files(tmp_path)} == {"SKILL.md", "references/DESIGN.md"}
+
+
+def test_update_keeps_personal_design(install, tmp_path, monkeypatch, capsys):
+    src, dest = tmp_path / "skill", tmp_path / "installed"
+    for folder, text in ((src, "來源"), (dest, "個人")):
+        folder.mkdir()
+        (folder / "SKILL.md").write_text(text, encoding="utf-8")
+        (folder / "DESIGN.md").write_text(text, encoding="utf-8")
+    monkeypatch.setattr(install, "SRC", src)
+    monkeypatch.setattr(sys.stdout, "reconfigure", lambda **_: None, raising=False)
+    assert install.main(["--dest", str(dest), "--force"]) == 0
+    assert (dest / "SKILL.md").read_text(encoding="utf-8") == "來源"
+    assert (dest / "DESIGN.md").read_text(encoding="utf-8") == "個人"
+    overwritten, extras = capsys.readouterr().out.split("目標中另有")
+    assert "DESIGN.md" not in overwritten and "DESIGN.md" in extras

@@ -11,12 +11,15 @@ SRC = Path(__file__).resolve().parent.parent / "skill"
 SKIP = {"__pycache__"}
 
 
-def skill_files() -> list[Path]:
-    """skill/ 底下要安裝的檔案（相對路徑），略過 __pycache__ 與 .pyc。"""
+def skill_files(src: Path) -> list[Path]:
+    """src 底下要安裝的檔案（相對路徑），略過 __pycache__ 與 .pyc。
+
+    最上層的 DESIGN.md 也略過：目標的那個位置是使用者的個人預設。
+    """
     out = []
-    for p in sorted(SRC.rglob("*")):
-        rel = p.relative_to(SRC)
-        if p.is_file() and not SKIP & set(rel.parts) and p.suffix != ".pyc":
+    for p in sorted(src.rglob("*")):
+        rel = p.relative_to(src)
+        if p.is_file() and not SKIP & set(rel.parts) and p.suffix != ".pyc" and rel.as_posix().lower() != "design.md":
             out.append(rel)
     return out
 
@@ -28,7 +31,7 @@ def main(argv=None) -> int:
     ap.add_argument("--force", action="store_true", help="目標已存在時覆寫")
     a = ap.parse_args(argv)
     dest = a.dest
-    files = skill_files()
+    files = skill_files(SRC)
 
     if dest.exists():
         overwrite = [r for r in files if (dest / r).exists()]
