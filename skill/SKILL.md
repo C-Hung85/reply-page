@@ -30,44 +30,51 @@ uv run --no-project python -I <skill>/scripts/<name>.py …
 
 ```text
 items.json               出題資料（每輪會改）
+DESIGN.md                這份頁面的外觀（選用，見「外觀」）
+preview.html             build --preview 產生；只給 agent 檢查，不交給任何人、不 commit
 review.html              build 產生；發布或傳給別人的就是這個檔
-rounds/r<n>/             build 存的該輪快照（items.json、hashes.json、review.html），之後不再修改
+rounds/r<n>/             正式建置存的該輪快照（items.json、hashes.json、review.html；有用 DESIGN.md 時也有它），之後不再修改
 replies/r<n>/*.json      每人每輪一個回覆檔，由 readback 寫入（檔名由程式產生）
 shots/r<n>/<項目 id>/    截圖（有附截圖才有），發出後不覆寫
 proposals/r<n>/          各項的修改檔（有附截圖才有），發出後不修改
 decisions-r<n>.md/.json  merge 產生的決定紀錄
 ```
 
-## 流程（九步）
+## 流程（十步）
 
 1. **判斷適用**：照上表。不適用就別做頁面。
 2. **出題**：寫 `items.json`（見下節「出題寫法」；完整範例 `<skill>/examples/items.example.json`，說明見同資料夾 `README.md`）。要改的內容先全部改完再出題，指紋才不會在對方填的途中變動。版面、配色、圖片或動畫畫面有變的項目，改照「附截圖比較」準備（原始碼保持原版，修改存成修改檔）。
-3. **建置與檢查**：
+3. **外觀與預覽**：照「外觀」決定用哪一份 `DESIGN.md`，建預覽並檢查：
    ```bash
-   uv run --no-project python -I <skill>/scripts/build.py <頁面資料夾> [--items 路徑] [-o 輸出.html] [--jargon 詞 …]
+   uv run --no-project python -I <skill>/scripts/build.py <頁面資料夾> --preview [--design none] [--items 路徑] [--jargon 詞 …]
    ```
-   有錯誤就不產生檔案；警告（疑似內部術語、內嵌本機圖片的隱私提醒）要逐條看過。`--jargon` 加入這個專案的內部詞彙。同時印出頁面大小與交付方式。該輪快照已存在且內容不同時會拒絕：已發出的頁面不能改，要把 `page.round` 加一，走下一輪；內容相同時 `review.html` 直接沿用快照（模板更新了也一樣）。
-4. **試讀**：派一個**沒看過這段對話**的 subagent 讀 `review.html`（或 `items.json` 的 `question`／`before`／`after`／`effect`），回報看不懂、不知道要做什麼的項目。修正後重新建置。
-5. **發布**（二選一，見「Artifact 發布與讀回」；`build` 印「只能用本機檔案」時只能用第二種）：
+   只寫 `preview.html`，不固定這一輪，可以反覆修改再建。有錯誤就不產生檔案；警告（疑似內部術語、隱私提醒、外觀）要逐條看過。`--jargon` 加入這個專案的內部詞彙。
+4. **試讀**：派一個**沒看過這段對話**的 subagent 讀 `preview.html`（或 `items.json` 的 `question`／`before`／`after`／`effect`），回報看不懂、不知道要做什麼的項目。修正後重建預覽。
+5. **正式建置**：預覽和試讀都沒問題才做，因為第一次正式建置就固定這一輪。預覽用過的 `--design`、`--items` 要照樣加。
+   ```bash
+   uv run --no-project python -I <skill>/scripts/build.py <頁面資料夾> [--design none] [--items 路徑] [-o 輸出.html] [--jargon 詞 …]
+   ```
+   產生 `review.html`，印出頁面大小、交付方式與使用的外觀。之後 `items.json` 再改就會拒絕建置：要把 `page.round` 加一，走下一輪。內容相同時 `review.html` 直接沿用快照（模板或 `DESIGN.md` 改了也一樣；新的外觀從下一輪開始）。
+6. **發布**（二選一，見「Artifact 發布與讀回」；`build` 印「只能用本機檔案」時只能用第二種）：
    - 私人 Artifact（填寫者有 Claude 帳號、要在手機上填）。
    - 把 `review.html` 交給填寫者（commit 進 repo 或直接傳送）；對方雙擊開啟、輸入姓名、填寫、按「下載回覆檔」（下載不保證存好，也可以按「複製全文」貼回來；貼回的文字存成 `.json` 再交給 `readback`）。沒填姓名時頁面不讓下載、複製或顯示全文。
    - **push、把檔案傳給他人、分享 Artifact，都要使用者在對話中明確同意。**
-6. **讀回**：Artifact 的 `db_list` 匯出檔、填寫者匯出的回覆檔，一律交給 `readback`，不要自己複製進 `replies/`：
+7. **讀回**：Artifact 的 `db_list` 匯出檔、填寫者匯出的回覆檔，一律交給 `readback`，不要自己複製進 `replies/`：
    ```bash
    uv run --no-project python -I <skill>/scripts/readback.py <頁面資料夾> <檔案…> [--round n]
    ```
    `readback` 依回覆檔裡的輪次讀 `rounds/r<n>/items.json` 驗證，所以新一輪建置後才交回的舊輪回覆照樣能收。`db_list` 匯出沒有記錄輪次：輸入裡有它時**必須**加 `--round n`（n 是匯出的 collection `r<n>`），否則該匯出會被拒絕。輸出的「略過」「拒絕」每一行都要看，回報給使用者。「清除紀錄 N 項」是填寫者清掉的回覆，不是錯誤。
-7. **合併**：
+8. **合併**：
    ```bash
    uv run --no-project python -I <skill>/scripts/merge.py <頁面資料夾> [--round n]
    ```
    產生 `decisions-r<n>.md` 與 `.json`。統計數字只引用這兩個檔案，**不要自己數、不要人工轉錄**。指紋取自該輪快照的 `hashes.json`，建置後換掉圖檔不影響該輪回覆。
-8. **套用**：由專案自己的腳本或 agent 處理（見「讀回後的處理」）。自動套用前，從**目前的檔案**重新產生該項，算指紋比對：
+9. **套用**：由專案自己的腳本或 agent 處理（見「讀回後的處理」）。自動套用前，從**目前的檔案**重新產生該項，算指紋比對：
    ```bash
    uv run --no-project python -I <skill>/scripts/fingerprint.py <重新產生的 items.json> [id …] [--json]
    ```
    與 `decisions-r<n>.json` 中該項的 `hash` 不同就不套用，列出來。有截圖的項目另外照「附截圖比較」的「套用」做，而且要排在手動修改其他項目之前。
-9. **下一輪**：`items.json` 只放新增、未解決、或依備註改寫後要再確認的項目；已定案的不再出現。`page.round` 加一，有 `handled` 的寫上一輪怎麼處理。回覆不會自動帶到下一輪。帶過去的有截圖項目，涉及的檔案之後改過的，要重做 worktree、修改檔與截圖（見「附截圖比較」）。
+10. **下一輪**：`items.json` 只放新增、未解決、或依備註改寫後要再確認的項目；已定案的不再出現。`page.round` 加一，有 `handled` 的寫上一輪怎麼處理。外觀沿用上一輪的，再從第 3 步做起。回覆不會自動帶到下一輪。帶過去的有截圖項目，涉及的檔案之後改過的，要重做 worktree、修改檔與截圖（見「附截圖比較」）。
 
 ## 出題寫法
 
@@ -80,8 +87,31 @@ decisions-r<n>.md/.json  merge 產生的決定紀錄
 - **`evidence`**：出處；連結只接受 `https://`，其他一律當文字。`read` 寫讀到的程度（全文／摘要）。
 - **`no_bulk: true`**：高風險的陳述（數字、劑量或用藥、時限、安全或法規相關措辭等）一律加上，讓它不能被批次核准。
 - **圖片**：`images.src` 是 `https://` 時，發布成 Artifact 後不會顯示（2026-12-24 實測：Android 手機開私人 Artifact 看不到，同一頁用本機檔案開看得到）；要發布就改用頁面資料夾內的本機檔案。
-- **類型**：`approve`（必填 `before`、`after`；有 `shots` 時兩個可以一起省略，只寫一個算錯誤）、`choose`（必填 `options: [{id, label, effect}]`）、`supply`（必填 `asks: [{id, label, kind: text|links, required}]`）。每種類型都另有「查證後再說」「看不懂」「討論」三個共用按鈕，只寫備註也算回覆，不需要自己加這些選項。
+- **類型**：`approve`（必填 `before`、`after`；有 `shots` 時兩個可以一起省略，只寫一個算錯誤）、`choose`（必填 `options: [{id, label, effect}]`）、`supply`（必填 `asks: [{id, label, kind: text|links, required}]`）。每種類型都另有「查證後再說」「看不懂」「回覆頁要改版面」「討論」四個共用按鈕，只寫備註也算回覆，不需要自己加這些選項。
 - **`page`**：`title`、`intro`、`contact` 都由資料帶入，模板裡沒有專案文字；每份新頁面都要寫自己的，不要從舊頁面複製後漏改。`contact` 照交付方式寫：發布成 Artifact 時回覆自動存到雲端、不能下載，寫「填完回對話說一聲」；用本機檔案時才寫按「下載回覆檔」或「複製全文」（用頁面上的實際名稱）；還沒決定就兩種都寫。建置後同一輪不能改。`decider` 是意見不一致時的決定者；`respondents` 是預期填寫者名單。
+
+## 外觀
+
+全程由 agent 自己做：**不要請使用者看預覽或核准外觀**，填寫者也只會看到正式的頁面。
+
+**用哪一份**：`build.py` 用第一個找到的，不合併：`--design <檔案>`、頁面資料夾的 `DESIGN.md`、`<skill>/DESIGN.md`（使用者的個人預設）、內建外觀。第一輪這樣決定：
+
+1. 使用者說用內建外觀：每次建置都加 `--design none`，預覽也要。使用者指定某一份：複製成頁面資料夾的 `DESIGN.md`。
+2. 頁面資料夾或 `<skill>` 已有 `DESIGN.md`：直接用。
+3. 都沒有，但專案根目錄有：問使用者要不要複製到頁面資料夾。那是產品的設計，不會自動套用。
+4. 都沒有，或使用者不要：依這一頁的內容和對象設計一份，寫成頁面資料夾的 `DESIGN.md`。
+
+之後的輪次用同一份；上一輪是內建外觀（`rounds/r<n>/DESIGN.md` 不存在）就繼續用 `--design none`，除非使用者要換。
+
+名稱、範圍、完整範例、看預覽用的截圖工作檔、錯誤訊息的處理，都在 [references/design.md](references/design.md)；寫或改 `DESIGN.md` 前先讀。
+
+**檢查預覽**：看 1280 和 375 px 兩種寬度；建置印「跟著系統切換深淺」時，淺色和深色都要看。用 `shoot.py` 截 `preview.html`（參考檔有現成的工作檔），再打開圖看。
+
+**處理警告**
+
+- agent 自己寫的：外觀警告全部修好、「沒有用到的名稱」是空的，才正式建置。
+- 使用者的（指定的、專案的、個人預設）：不自行改顏色。照樣建置，把對比警告告訴使用者，不必等他回覆。
+- 沒有開頭 YAML 的檔案會報錯：依它的文字補上 YAML，內文保留。是使用者的檔案時，只改頁面資料夾裡的複本，並告訴使用者補了什麼。
 
 ## 附截圖比較（選用）
 
@@ -95,7 +125,7 @@ decisions-r<n>.md/.json  merge 產生的決定紀錄
 - 動畫、3D 或可互動的內容，在 `question` 或 `caption` 寫明：這是特定時間點的靜止截圖，不能操作。
 - 畫面不可含真實病人或帳號資料。
 
-每一項照這個順序做：**修改檔 → 截圖 → `items.json` 引用檔案 → `source.py stamp` → `build.py`**。
+每一項照這個順序做：**修改檔 → 截圖 → `items.json` 引用檔案 → `source.py stamp` → 流程第 3 步（預覽）**。
 
 ### 1. 準備版本與修改檔
 
@@ -151,7 +181,7 @@ uv run --no-project --with playwright python -I <skill>/scripts/shoot.py <頁面
 - 亂數產生的內容沒辦法自動讓兩邊一致，用 `eval` 固定。
 - **出題前逐張打開看**：版本對不對、兩邊的狀態與視窗是否一致、有沒有缺圖或沒載完。「截圖完全相同」的警告代表可能連到同一個版本（維持現狀的方案本來就相同）。
 
-### 3. 寫進 items.json、蓋指紋、建置
+### 3. 寫進 items.json、蓋指紋
 
 有任何項目用到 `shots` 時，`format` 要改成 `reply-page/2`。
 
@@ -171,13 +201,13 @@ uv run --no-project --with playwright python -I <skill>/scripts/shoot.py <頁面
 uv run --no-project python -I <skill>/scripts/source.py stamp <頁面資料夾> --repo <暫存>/before
 ```
 
-`stamp` 把 `patch_hash`、`base_hash` 寫回 `items.json`，不要手填。修改檔或原版有變時，**先重截到新資料夾**（工作檔的 `out`）並改 `items.json` 的圖片路徑，再 `stamp`；`stamp` 改寫原有指紋時會印警告，只重跑它的話，頁面上還是舊畫面。`stamp` 警告兩個項目的修改無法一起套用時，出題前把它們併成一項，或改到不相鄰的行；警告修改檔和目前的原始碼對不上時，用目前的原始碼重做修改檔與截圖。之後照第 3 步建置。有截圖的項目不列入批次核准，按選項後也不自動收合。
+`stamp` 把 `patch_hash`、`base_hash` 寫回 `items.json`，不要手填。修改檔或原版有變時，**先重截到新資料夾**（工作檔的 `out`）並改 `items.json` 的圖片路徑，再 `stamp`；`stamp` 改寫原有指紋時會印警告，只重跑它的話，頁面上還是舊畫面。`stamp` 警告兩個項目的修改無法一起套用時，出題前把它們併成一項，或改到不相鄰的行；警告修改檔和目前的原始碼對不上時，用目前的原始碼重做修改檔與截圖。之後回到流程第 3 步。有截圖的項目不列入批次核准，按選項後也不自動收合。
 
 **大小**：`shoot.py` 印出的是那一批圖內嵌後的估計大小，出題前加總。`build` 的結果超過 15 MiB 只能用本機檔案（超過 95 MiB 或單張超過 5 MB 會擋下）。注定很大就直接用本機檔案，不要為了 Artifact 壓低畫質；先告訴使用者代價：沒有雲端同步、手機不好開、換裝置不會帶過去。
 
 ### 4. 套用（讀回、合併之後）
 
-同時有文字 `before`／`after` 的項目，先照第 8 步核對文字指紋（重新產生的 JSON 要放在頁面資料夾內，圖檔沿用該輪的，不重截）。修改由 `source.py` 套用，不要手動再改一次。
+同時有文字 `before`／`after` 的項目，先照流程第 9 步核對文字指紋（重新產生的 JSON 要放在頁面資料夾內，圖檔沿用該輪的，不重截）。修改由 `source.py` 套用，不要手動再改一次。
 
 ```bash
 uv run --no-project python -I <skill>/scripts/source.py check <頁面資料夾> --round <n> --repo <專案>
@@ -231,12 +261,13 @@ uv run --no-project python -I <skill>/scripts/source.py apply <頁面資料夾> 
 
 | status | 處理 |
 |---|---|
-| `approved`、`kept`、`chosen` | 可自動套用，但先照第 8 步重新核對指紋；`chosen` 附備註的見下 |
+| `approved`、`kept`、`chosen` | 可自動套用，但先照流程第 9 步重新核對指紋；`chosen` 附備註的見下 |
 | `approved_with_note` | 照備註修改後核准。改出的新文字是新的待確認項目，列入下一輪，不算已核准 |
 | `disagree` | 不自動定案，交給 `page.decider` 決定。只留言（沒選選項）的回覆不算反對 |
 | `incomplete` | 回覆的人一致，但名單上還有人沒填（見 `pending`）；等他們或問使用者 |
 | `supplied`、`partial` | `supplied` 只表示必填欄位不是空白；內容夠不夠由 agent 讀過判斷 |
 | `discuss`、`commented`、`verify`、`unclear` | 讀備註，依下面三分法處理；`unclear` 代表題目沒寫清楚，改寫題目 |
+| `layout` | 填寫者按了「回覆頁要改版面」，題目本身還沒決定；照下面「要改版面」處理 |
 | `stale` | 回覆對應的是舊文字，不採用；需要的話下一輪重問 |
 | `missing`、`none`、`skipped` | 照字面處理；不確定就問使用者 |
 
@@ -247,6 +278,13 @@ uv run --no-project python -I <skill>/scripts/source.py apply <頁面資料夾> 
 - **明確的修改指示**：直接改。改出的新文字列入下一輪確認。使用者明講「當作已核准」時照做，但紀錄寫成「預先核准，未過目成品」，下次有頁面時列出來給他看一眼。
 - **回報現象**（「這個沒作用」「顯示不對」）：先重現。重現不出來就說重現不出來，記為待驗並寫明用什麼能確認，不要憑猜測改。
 - **範圍大或有多種做法**：擬方案，等使用者選。
+
+**要改版面**：每次都看 `decisions-r<n>.json` 的 `layout_requests`（`.md` 的「要改版面」段落）。有人核准、有人要改版面時 `status` 是 `disagree`，名單上還有人沒填時是 `incomplete`，光看 `status` 會漏掉。每一筆：
+
+1. 先看備註，用現有設定解決：`DESIGN.md` 的字級、間距、頁寬，截圖的 `layout`（`side`／`stack`），拆題或縮短內容。該題列入下一輪，用新的頁面再問。只改頁面資料夾的 `DESIGN.md`；沒有就把正在用的複製過來，原本是內建外觀就寫一份沒有 `colors` 的，並拿掉 `--design none`。
+2. 現有設定做不到，才在對話裡向使用者提議新版型：哪一題、什麼問題、建議怎麼排。填寫者的需求不等於使用者同意，同意前不動手；同意後當成獨立的工作做。
+3. 備註空白或看不出要什麼：問使用者，不要猜。
+4. 沒有人提出時，不主動提議新版型，也不改 `template.html`。選了其他選項、備註提到版面的，照該選項與三分法處理。使用者在對話裡直接要求時，照第 1、2 點。
 
 **其他要注意的**
 
@@ -259,7 +297,7 @@ uv run --no-project python -I <skill>/scripts/source.py apply <頁面資料夾> 
 
 ## 紀錄存進 repo
 
-- `items.json`、`rounds/`、`replies/`、`decisions-r<n>.*` 都存進 repo；有截圖時連同 `shots/`、`proposals/`、截圖工作檔與 `.gitattributes`。`sides` 是 `file:///` 的工作檔含本機路徑（常有使用者名稱）：不要 commit，或先把值換成 `file:///removed`（重截時用 `--side` 給網址）。Artifact 不是紀錄的唯一來源；scratchpad 會消失。
+- `items.json`、`DESIGN.md`、`rounds/`、`replies/`、`decisions-r<n>.*` 都存進 repo，`preview.html` 不用；有截圖時連同 `shots/`、`proposals/`、截圖工作檔與 `.gitattributes`。`sides` 是 `file:///` 的工作檔含本機路徑（常有使用者名稱）：不要 commit，或先把值換成 `file:///removed`（重截時用 `--side` 給網址）。Artifact 不是紀錄的唯一來源；scratchpad 會消失。
 - devlog 寫下：Artifact 網址、頁面資料夾路徑、collection 名稱（`r<n>`）、已處理與未處理的項目、處理依據。下一個 session 才接得上。
 - commit 照專案慣例；**push 一律等使用者要求**。
 
@@ -278,7 +316,7 @@ uv run --no-project python -I <skill>/scripts/source.py apply <頁面資料夾> 
 
 | 錯誤 | 後果 |
 |---|---|
-| 頁面只有「同意／刪掉」兩個按鈕 | 一半的人只打字不按按鈕；本 skill 已內建「查證後再說」「看不懂」「討論」與只留言 |
+| 頁面只有「同意／刪掉」兩個按鈕 | 一半的人只打字不按按鈕；本 skill 已內建「查證後再說」「看不懂」「回覆頁要改版面」「討論」與只留言 |
 | `question` 用了內部術語或欄位名 | 填寫者回「什麼意思？我要做什麼？」 |
 | 複製舊頁面改，漏改標題、日期 | 頁面寫著別的專案或別一章；一律用 `items.json` 重新建置 |
 | 人工數同意／否決再寫進紀錄 | 數字和原始回覆對不上；只引用 `merge` 的輸出 |
@@ -289,5 +327,7 @@ uv run --no-project python -I <skill>/scripts/source.py apply <頁面資料夾> 
 | 高風險陳述沒標 `no_bulk` | 數字或劑量被一鍵批次核准 |
 | 只把結果留在 Artifact | 下一個 session 讀不到備註原文 |
 | 頁面已發出後改 `items.json` 卻沒加輪次 | `build` 會拒絕；硬改會讓回覆對不上 |
+| 還沒預覽、試讀就正式建置 | 這一輪已固定，改一個字也要加輪次 |
+| 只看 `status`，沒看 `layout_requests` | 漏掉和核准並存的版面需求 |
 | 新版 worktree 沒還原就做下一項 | 修改檔與截圖混進前一項的修改 |
 | 截圖沒逐張看就出題 | 兩邊是同一個版本，或畫面沒載完 |

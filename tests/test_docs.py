@@ -1,8 +1,12 @@
-"""SKILL.md 是 agent 照著做的規則：檢查最終審查要求寫進去的幾條沒有遺失。"""
+"""SKILL.md 與參考檔是 agent 照著做的規則：檢查重要的幾條沒有遺失，名稱與範圍和程式一致。"""
 import re
 from pathlib import Path
 
+import pytest
+
+import rp_design
 import source
+from rp_design import parse_design, resolve_design
 
 SKILL = Path(__file__).resolve().parent.parent / "skill" / "SKILL.md"
 
@@ -21,6 +25,7 @@ def test_skill_md_db_export_needs_round():
 
 
 ROOT = SKILL.parent.parent
+DESIGN_REFERENCE = SKILL.parent / "references" / "design.md"
 
 
 def test_skill_md_covers_shots():
@@ -36,6 +41,7 @@ def test_no_private_paths_in_shipped_files():
     private = re.compile(r"[A-Za-z]:[\\/]+Users|/home/[A-Za-z0-9._-]+|/Users/[A-Za-z0-9._-]+")
     files = [ROOT / "README.md", *(p for p in (ROOT / "skill").rglob("*")
              if p.is_file() and p.suffix in (".md", ".py", ".json", ".html", ".patch"))]
+    assert DESIGN_REFERENCE in files
     hits = [f"{p.relative_to(ROOT)}: {m.group(0)}"
             for p in files for m in private.finditer(p.read_text(encoding="utf-8"))]
     assert hits == []
@@ -47,3 +53,82 @@ def test_skill_md_diff_command_matches_source():
     options = source._DIFF_COMMAND.removeprefix("git diff ")
     found = re.findall(r"diff (-[^`\n]*?) --output=", text)
     assert found == [options, options]
+
+
+# ---------- 外觀 ----------
+
+def _table(header: str) -> dict:
+    """參考檔裡第一欄標題是 header 的表格：{第一欄: 其餘各欄}。"""
+    lines = iter(DESIGN_REFERENCE.read_text(encoding="utf-8").splitlines())
+    assert any(line.startswith(f"| {header} |") for line in lines), header
+    next(lines)  # 分隔線
+    rows = {}
+    for line in lines:
+        if not line.startswith("|"):
+            break
+        first, *rest = (cell.strip() for cell in line.strip("|").split("|"))
+        assert first not in rows, first
+        rows[first] = rest
+    return rows
+
+
+def _names(cell: str) -> tuple:
+    return tuple(re.findall(r"`([^`]+)`", cell))
+
+
+def test_design_reference_lists_every_component_and_property():
+    rows = {_names(name)[0]: _names(cells[-1]) for name, cells in _table("元件").items()}
+    assert rows == {name: spec.properties for name, spec in rp_design.COMPONENTS.items()}
+
+
+def test_design_reference_lists_every_range():
+    rows = {item: cells[0] for item, cells in _table("項目").items()}
+    assert rows == {item: f"{low:g} 到 {high:g} {unit or '倍'}"
+                    for item, (low, high, unit) in rp_design.RANGES.items()}
+
+
+def test_design_reference_lists_every_colour_name():
+    rows = sorted(_names(cells[0]) for cells in _table("顏色用途").values())
+    assert rows == sorted(names for names, _ in rp_design.PALETTE.values())
+
+
+def test_design_reference_lists_every_text_and_length_setting():
+    rows = sorted(_names(cells[0]) for cells in _table("設定用途").values())
+    texts = [((f"components.{t.component}.typography",) if t.component else ())
+             + tuple(f"typography.{name}" for name in t.names) for t in rp_design.TEXTS.values()]
+    assert rows == sorted(texts + [spec.paths for spec in rp_design.LENGTHS.values()])
+
+
+@pytest.mark.parametrize("names", [
+    pytest.param(rp_design.TEXT_PROPERTIES, id="typography"),
+    pytest.param(rp_design.BORDER_STYLES, id="border-styles")])
+def test_design_reference_mentions(names):
+    text = DESIGN_REFERENCE.read_text(encoding="utf-8")
+    assert "、".join(f"`{name}`" for name in names) in text
+
+
+def test_design_reference_example_is_clean():
+    """完整範例可以直接使用：沒有警告，也沒有未使用的名稱。"""
+    text = DESIGN_REFERENCE.read_text(encoding="utf-8")
+    [example] = re.findall(r"^```markdown\n(.*?)^```$", text, re.M | re.S)
+    look = resolve_design(parse_design(example))
+    assert (look.warnings, look.unused, look.scheme) == ([], [], "auto")
+
+
+def test_skill_md_trial_reading_comes_before_the_formal_build():
+    flow = SKILL.read_text(encoding="utf-8").split("\n## 流程")[1].split("\n## ")[0]
+    steps = re.findall(r"^(\d+)\. \*\*(.+?)\*\*", flow, re.M)
+    assert [int(number) for number, _ in steps] == list(range(1, len(steps) + 1))
+    titles = [title for _, title in steps]
+    order = [titles.index(title) for title in ("出題", "外觀與預覽", "試讀", "正式建置", "發布")]
+    assert order == sorted(order)
+    preview, formal = flow.index("build.py <頁面資料夾> --preview"), flow.index("build.py <頁面資料夾> [")
+    assert preview < flow.index("**試讀**") < formal
+
+
+def test_skill_md_covers_designs_and_layout_requests():
+    text = SKILL.read_text(encoding="utf-8")
+    for phrase in ("--preview", "--design none", "(references/design.md)", "`layout_requests`",
+                   "rounds/r<n>/DESIGN.md", "「回覆頁要改版面」"):
+        assert phrase in text, phrase
+    assert re.search(r"^\| `layout` \|", text, re.M)
