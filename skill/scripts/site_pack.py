@@ -116,7 +116,7 @@ def _self(page_dir: Path) -> list:
     return ["uv", "run", "--no-project", "python", "-I", Path(__file__).resolve(), page_dir.resolve()]
 
 
-def _page_info(page_dir: Path) -> dict:
+def page_info(page_dir: Path) -> dict:
     """review.html 內嵌資料的 page 欄位。"""
     found = re.search(r'<script id="rp-data" type="application/json">(.*?)</script>',
                       (page_dir / "review.html").read_text(encoding="utf-8"), re.S)
@@ -189,7 +189,7 @@ def steps(page_dir: Path, plugin_root: Path, windows: bool) -> str:
     if site:
         code += f"const id={_js(site['project_id'])};\n"
     else:
-        page = _page_info(page_dir)
+        page = page_info(page_dir)
         code += _CREATE % {"slug": _js(_slug(page["id"])), "title": _js(page["title"])}
     code += f"const flow={_js(flow)}+id;\n"
     if reopen:
