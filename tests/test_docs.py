@@ -224,3 +224,19 @@ def test_frontmatter_fits_the_skill_format():
     fields = dict(line.split(": ", 1) for line in head.strip().splitlines())
     assert set(fields) == {"name", "description"} and fields["name"] == "reply-page"
     assert len(fields["description"]) <= 1024
+
+
+def test_readme_install_starts_with_a_prompt_to_paste():
+    """只讀 README 的人要能裝好：先是貼給 agent 的提示詞，再來是自己執行的完整步驟。"""
+    text = (ROOT / "README.md").read_text(encoding="utf-8")
+    headings = re.findall(r"^## (.+)$", re.sub(r"```.*?```", "", text, flags=re.S), re.M)
+    assert headings[:2] == ["為什麼做這個", "安裝"]
+    section = text.split("\n## 安裝\n", 1)[1].split("\n## ", 1)[0]
+    first = re.search(r"```text\n(.*?)```", section, re.S)
+    assert first and first.start() == section.index("```")
+    repo = "https://github.com/C-Hung85/reply-page"
+    for word in (repo, "AGENTS.md", "uv", "git"):
+        assert word in first[1], word
+    for word in (f"git clone {repo}", "cd reply-page", "docs.astral.sh/uv", "--target agents", "--force",
+                 "git pull", "$reply-page", "/reply-page"):
+        assert word in section, word
