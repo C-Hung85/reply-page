@@ -546,3 +546,57 @@ def test_replaced_tombstones_do_not_mark_named_replies_as_adopted(page):
     d = merge.merge_round(page)
     assert d["items"]["a-1"]["status"] == "approved"
     assert d["adopted_names"] == []
+
+
+def _md(page, d):
+    return merge.render_markdown(d, load_snapshot(page, 1))
+
+
+def test_layout_request_listed_when_people_disagree(page):
+    _put(page, "甲", {"a-1": _entry(page, "a-1", "approve")}, rid="rid-0001")
+    _put(page, "乙", {"a-1": _entry(page, "a-1", "layout", "按鈕太遠")}, rid="rid-0002")
+    d = merge.merge_round(page)
+    assert d["items"]["a-1"]["status"] == "disagree"
+    assert d["layout_requests"] == [{"item": "a-1", "by": "乙", "note": "按鈕太遠"}]
+    md = _md(page, d)
+    assert md.index("## 統計") < md.index("## 要改版面") < md.index("## 第一部分")
+    section = md.split("## 要改版面")[1].split("\n## ")[0]
+    assert "- a-1（第 12 頁「視神經受壓」）：乙　備註：按鈕太遠" in section
+
+
+def test_layout_single_person_status_and_item_order(page):
+    _put(page, "甲", {"s-1": _entry(page, "s-1", "layout"),
+                      "a-1": _entry(page, "a-1", "layout", "太擠\n## 假標題")})
+    d = merge.merge_round(page)
+    assert d["items"]["a-1"]["status"] == "layout" and d["items"]["a-1"]["choice"] == "layout"
+    assert [r["item"] for r in d["layout_requests"]] == ["a-1", "s-1"]
+    md = _md(page, d)
+    assert "回覆頁要改版面（layout）" in md
+    assert "\n## 假標題" not in md
+
+
+def test_layout_section_absent_without_requests(page):
+    _put(page, "甲", {"a-1": _entry(page, "a-1", "approve")})
+    d = merge.merge_round(page)
+    assert d["layout_requests"] == []
+    assert "## 要改版面" not in _md(page, d)
+
+
+def test_layout_requests_skip_stale_cleared_and_superseded(page):
+    _put(page, "甲", {"a-1": _entry(page, "a-1", "layout", hash_="0" * 16)}, rid="rid-0001")
+    _put(page, "乙", {"a-1": _entry(page, "a-1", "layout", at="2026-12-21T09:00:00Z")}, rid="rid-0002")
+    _put(page, "乙", {"a-1": _entry(page, "a-1", "", at="2026-12-21T10:00:00Z")}, rid="rid-0002")
+    _put(page, "丙", {"a-1": _entry(page, "a-1", "layout", at="2026-12-21T09:00:00Z")}, rid="rid-0003")
+    _put(page, "丙", {"a-1": _entry(page, "a-1", "approve", at="2026-12-21T10:00:00Z")}, rid="rid-0003")
+    assert merge.merge_round(page)["layout_requests"] == []
+
+
+def test_layout_request_listed_while_incomplete(tmp_page):
+    data = json.loads((tmp_page / "items.json").read_text(encoding="utf-8"))
+    data["page"]["respondents"] = ["甲", "乙"]
+    (tmp_page / "items.json").write_text(json.dumps(data, ensure_ascii=False), encoding="utf-8")
+    build_page(tmp_page)
+    _put(tmp_page, "甲", {"a-1": _entry(tmp_page, "a-1", "layout", "字太小")})
+    d = merge.merge_round(tmp_page)
+    assert d["items"]["a-1"]["status"] == "incomplete"
+    assert d["layout_requests"] == [{"item": "a-1", "by": "甲", "note": "字太小"}]

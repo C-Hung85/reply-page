@@ -169,3 +169,20 @@ def test_bulk_ignores_cards_hidden_by_filter(browser_page, build_url, tmp_page, 
     p.locator("[data-bulk-confirm]").click()
     assert reply(p, "b-4")["bulk"] is True
     assert reply(p, "b-2")["choice"] == "unclear" and reply(p, "b-2")["bulk"] is False
+
+
+def test_layout_filter_and_bulk_leaves_it(browser_page, build_url, tmp_page, edit_items):
+    four(edit_items)
+    p = browser_page
+    p.goto(build_url(tmp_page))
+    card(p, "b-2").locator('button[data-choice="layout"]').click()
+    f = p.locator('[data-filter="layout"]')
+    assert f.inner_text() == "要改版面"
+    f.click()
+    visible = [c.get_attribute("data-id") for c in p.locator("article.card").all() if c.is_visible()]
+    assert visible == ["b-2"]
+    p.locator('[data-filter="all"]').click()
+    bulk_btn(p).click()
+    p.locator("[data-bulk-confirm]").click()
+    assert reply(p, "b-1")["bulk"] is True
+    assert reply(p, "b-2")["choice"] == "layout" and reply(p, "b-2")["bulk"] is False

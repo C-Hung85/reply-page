@@ -19,10 +19,10 @@ STATUS_LABEL = {
     "approved": "全體核准", "approved_with_note": "核准附備註（要照備註修改）", "kept": "維持原樣",
     "chosen": "已選方向", "none": "都不要", "skipped": "不需要", "supplied": "已補資料",
     "partial": "補資料不完整", "commented": "只留言", "verify": "查證後再說", "unclear": "看不懂",
-    "discuss": "討論", "disagree": "意見不一致（由決定者定案）", "incomplete": "名單上還有人沒填",
+    "layout": "回覆頁要改版面", "discuss": "討論", "disagree": "意見不一致（由決定者定案）", "incomplete": "名單上還有人沒填",
     "stale": "回覆過期（題目已改）", "missing": "沒人回覆",
 }
-_SAME_NAME_STATUS = {"verify", "unclear", "discuss", "none"}
+_SAME_NAME_STATUS = {"verify", "unclear", "layout", "discuss", "none"}
 _KEEP_STATUS = {"disagree", "stale", "missing"}
 
 
@@ -182,6 +182,8 @@ def merge_round(page_dir: Path, round_: int | None = None) -> dict:
     live_people: set[str] = set()
     out_items: dict[str, dict] = {}
     counts: dict[str, int] = {}
+    # 要改版面的需求另外列出：和別人的選項並存時，項目狀態只會顯示意見不一致
+    layout_requests: list[dict] = []
     for item in items:
         iid = item["id"]
         h = hashes[iid]
@@ -198,6 +200,8 @@ def merge_round(page_dir: Path, round_: int | None = None) -> dict:
                                                     for v in r["answers"].values()):
                 return "\0supplied"
             return ""
+        layout_requests += [{"item": iid, "by": _who(r), "note": r["note"]}
+                            for r in valid if r["choice"] == "layout"]
         choices = {_eff(r) for r in valid if _eff(r)} or {""}
         answers: dict = {}
         for r in sorted(valid, key=lambda r: r["at"]):
@@ -252,6 +256,7 @@ def merge_round(page_dir: Path, round_: int | None = None) -> dict:
         "merged_at": datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ"),
         "people": list(people.values()),
         "items": out_items,
+        "layout_requests": layout_requests,
         "missing_people": missing_people,
         "unexpected_people": unexpected,
         "ambiguous_people": ambiguous,
@@ -289,6 +294,14 @@ def render_markdown(decisions: dict, snapshot: dict) -> str:
         lines.append(f"- {STATUS_LABEL.get(st, st)}（{st}）：{n}")
     if decisions["missing_people"]:
         lines.append(f"- 名單上沒交回覆的人：{'、'.join(_md_text(n) for n in decisions['missing_people'])}")
+
+    if decisions["layout_requests"]:
+        where = {i["id"]: i.get("where", "") for i in items}
+        lines += ["", "## 要改版面", ""]
+        for q in decisions["layout_requests"]:
+            at = f"（{_md_text(where[q['item']])}）" if where.get(q["item"]) else ""
+            note = f"　備註：{_md_text(q['note'])}" if q["note"].strip() else ""
+            lines.append(f"- {_md_text(q['item'])}{at}：{_md_text(q['by'])}{note}")
 
     groups = [g for g in snapshot.get("groups", []) if isinstance(g, dict)]
     sections = [(g.get("id"), g.get("title", "")) for g in groups] + [(None, "未分組")]

@@ -454,3 +454,11 @@ def test_db_docs_same_respondent_id_two_names_stay_separate(tmp_page, tmp_path):
     assert _run(tmp_page, p, extra=["--round", "1"]) == 0
     saved = sorted((json.loads(f.read_text(encoding="utf-8")) for f in _files(tmp_page)), key=lambda s: s["by"])
     assert [(s["by"], sorted(s["replies"])) for s in saved] == [("乙", ["a-2"]), ("甲", ["a-1"])]
+
+
+def test_readback_accepts_layout_choice(tmp_page, tmp_path):
+    build_page(tmp_page)
+    reply = _reply()
+    reply["replies"]["a-1"]["choice"] = "layout"
+    assert _run(tmp_page, _write(tmp_path, reply)) == 0
+    assert json.loads(_files(tmp_page)[0].read_text(encoding="utf-8"))["replies"]["a-1"]["choice"] == "layout"

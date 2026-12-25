@@ -17,7 +17,7 @@ TYPE_CHOICES = {
     "choose": {"none"},
     "supply": {"skip"},
 }
-COMMON_CHOICES = {"verify", "unclear", "discuss", ""}
+COMMON_CHOICES = {"verify", "unclear", "layout", "discuss", ""}
 
 _ID_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]*$")
 _PATH_RE = re.compile(r"[\w.\-]*[/\\][\w.\-/\\]*\.[A-Za-z0-9]+")

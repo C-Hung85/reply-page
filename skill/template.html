@@ -89,6 +89,7 @@ button[aria-pressed="true"] { color: var(--on-fg); background: var(--on-bg); bor
 button:focus-visible, input:focus-visible, textarea:focus-visible { outline: 3px solid var(--accent); outline-offset: 1px; }
 input[type=text] { max-width: 100%; min-height: 44px; padding: 6px 10px; color: var(--input-fg); background: var(--input-bg); border: var(--input-border); border-radius: var(--input-radius); }
 textarea { width: 100%; min-height: 64px; padding: 8px 10px; color: var(--input-fg); background: var(--input-bg); border: var(--input-border); border-radius: var(--textarea-radius); resize: vertical; }
+textarea::placeholder { color: var(--input-fg); opacity: .7; }
 #rp-identity button { color: var(--notice-btn-fg); }
 #rp-identity input { color: var(--notice-input-fg); }
 .group-head { display: flex; justify-content: space-between; align-items: baseline; margin-top: 22px; border-bottom: var(--group-border); }
@@ -285,7 +286,7 @@ summary { cursor: pointer; min-height: 32px; padding: 4px 0; }
     bulkAsk: function (n) { return "確定把這 " + n + " 項全部核准？"; },
     bulkOk: "確定", bulkNo: "取消",
     otherGroup: "其他",
-    filters: { all: "全部", open: "未回覆", discuss: "討論中", unclear: "看不懂" },
+    filters: { all: "全部", open: "未回覆", discuss: "討論中", unclear: "看不懂", layout: "要改版面" },
     kind: { approve: "核准", choose: "選方向", supply: "補資料" },
     state: { open: "未回覆", answered: "已回覆", comment: "已留言", stale: "題目已更新，請重新回覆" },
     namePrompt: "請輸入您的姓名（讓多人回覆可以分辨）",
@@ -315,13 +316,14 @@ summary { cursor: pointer; min-height: 32px; padding: 4px 0; }
     pickA: "第一張的版本", pickB: "第二張的版本",
     prevShot: "上一個視角", nextShot: "下一個視角", close: "關閉",
     pick: function (s) { return "選「" + s + "」"; },
+    layoutHint: "哪裡不好用？希望怎麼排？例如：按鈕離圖太遠、想左右對照",
     keepShots: "維持原版",  // 有截圖的項目的 keep
     choices: {
       approve: "核准", keep: "維持原文", none: "都不要", skip: "不需要",
-      verify: "查證後再說", unclear: "看不懂", discuss: "討論"
+      verify: "查證後再說", unclear: "看不懂", layout: "回覆頁要改版面", discuss: "討論"
     }
   };
-  var COMMON = ["verify", "unclear", "discuss"];
+  var COMMON = ["verify", "unclear", "layout", "discuss"];
   var IDENTITY_KEY = "reply-page:identity";
 
   // ===== 2. 資料載入 =====
@@ -518,8 +520,11 @@ summary { cursor: pointer; min-height: 32px; padding: 4px 0; }
       var r = replyOf(it.id);
       var cur = r && !isStale(it.id) ? r.choice : "";
       // 有截圖的卡片選了之後不收合，其他版本還要看得到
-      if (hasShots(it)) cards[it.id].setAttribute("data-expanded", "1");
+      // 要改版面是請對方寫下哪裡不好用，卡片同樣不收合
+      if (hasShots(it) || val === "layout") cards[it.id].setAttribute("data-expanded", "1");
       RP.setReply(it.id, { choice: cur === val ? "" : val });
+      // 只在使用者自己選上時移動焦點；手機會因此開啟鍵盤
+      if (val === "layout" && cur !== val) cards[it.id].querySelector('[data-field="note"]').focus();
     });
     return b;
   }
@@ -1120,6 +1125,7 @@ summary { cursor: pointer; min-height: 32px; padding: 4px 0; }
     syncToggle(card);
     var note = card.querySelector('[data-field="note"]');
     if (r && document.activeElement !== note) note.value = r.note || "";
+    note.placeholder = cur === "layout" ? STR.layoutHint : "";
     Array.prototype.forEach.call(card.querySelectorAll("[data-ask]"), function (ta) {
       var v = r && r.answers ? r.answers[ta.getAttribute("data-ask")] : "";
       if (document.activeElement === ta) return;
@@ -1132,7 +1138,7 @@ summary { cursor: pointer; min-height: 32px; padding: 4px 0; }
   function passesFilter(id) {
     var r = replyOf(id), st = stateOf(id);
     if (filter === "open") return st !== "answered";
-    if (filter === "discuss" || filter === "unclear") return st !== "stale" && !!r && r.choice === filter;
+    if (filter === "discuss" || filter === "unclear" || filter === "layout") return st !== "stale" && !!r && r.choice === filter;
     return true;
   }
 
@@ -1220,7 +1226,7 @@ summary { cursor: pointer; min-height: 32px; padding: 4px 0; }
     if (p.contact) contact.push(p.contact);
     document.getElementById("rp-contact").textContent = contact.join("　");
     var f = document.getElementById("rp-filters");
-    ["all", "open", "discuss", "unclear"].forEach(function (k) {
+    ["all", "open", "discuss", "unclear", "layout"].forEach(function (k) {
       var b = el("button", { type: "button", "data-filter": k, "aria-pressed": k === filter ? "true" : "false", text: STR.filters[k] });
       b.addEventListener("click", function () {
         filter = k;

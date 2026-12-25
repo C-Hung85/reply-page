@@ -1,8 +1,11 @@
 import pytest
 
+from build import build_page
+from test_local_storage import set_name, upload
+
 pytestmark = pytest.mark.page
 
-COMMON = ["verify", "unclear", "discuss"]
+COMMON = ["verify", "unclear", "layout", "discuss"]
 
 
 def choices(card):
@@ -321,3 +324,102 @@ def test_diff_dates_decimals_and_words_are_tokens(browser_page, tmp_page, edit_i
 def test_diff_chinese_still_per_character_with_surrogates(browser_page, tmp_page, edit_items, build_url):
     assert _diff(browser_page, tmp_page, edit_items, build_url,
                  "甲😀乙丙", "甲😀丁丙") == (["乙"], ["丁"])
+
+
+LAYOUT_HINT = "哪裡不好用？希望怎麼排？例如：按鈕離圖太遠、想左右對照"
+
+
+def _parts(p, iid):
+    card = p.locator(f'article.card[data-id="{iid}"]')
+    return card, card.locator('button[data-choice="layout"]'), card.locator('textarea[data-field="note"]')
+
+
+def _focused(p):
+    return p.evaluate("document.activeElement.id")
+
+
+@pytest.mark.parametrize("iid", ["a-1", "c-1", "s-1"])
+def test_layout_button_on_every_type(browser_page, page_html, iid):
+    p = browser_page
+    p.goto(page_html)
+    card, btn, note = _parts(p, iid)
+    ch = choices(card)
+    assert ch[ch.index("unclear") + 1] == "layout"
+    assert btn.inner_text() == "回覆頁要改版面"
+    assert note.get_attribute("placeholder") in (None, "")
+    btn.click()
+    assert btn.get_attribute("aria-pressed") == "true"
+    assert card.get_attribute("data-state") == "answered"
+    assert card.get_attribute("data-expanded") is not None
+    assert card.locator(".rp-detail").is_visible()
+    assert note.get_attribute("placeholder") == LAYOUT_HINT
+    assert _focused(p) == f"note-{iid}"
+
+
+@pytest.mark.parametrize("other", ["layout", "discuss"])
+def test_layout_hint_goes_away_and_note_stays(browser_page, page_html, other):
+    p = browser_page
+    p.goto(page_html)
+    card, btn, note = _parts(p, "a-1")
+    btn.click()
+    p.keyboard.type("按鈕太遠")
+    p.evaluate("document.activeElement.blur()")
+    card.locator(f'button[data-choice="{other}"]').click()  # layout：取消；discuss：改選
+    assert note.get_attribute("placeholder") == ""
+    assert note.input_value() == "按鈕太遠"
+    assert _focused(p) != "note-a-1"
+
+
+def test_layout_hint_after_reload_without_focus(browser_page, page_html):
+    p = browser_page
+    p.goto(page_html)
+    _parts(p, "a-1")[1].click()
+    p.reload()
+    card, btn, note = _parts(p, "a-1")
+    assert btn.get_attribute("aria-pressed") == "true"
+    assert note.get_attribute("placeholder") == LAYOUT_HINT
+    assert note.is_visible()
+    assert p.evaluate("document.activeElement.tagName") == "BODY"
+
+
+def test_layout_survives_export_and_import(browser_page, page_html):
+    p = browser_page
+    p.goto(page_html)
+    set_name(p)
+    card, btn, note = _parts(p, "a-1")
+    btn.click()
+    note.fill("想左右對照")
+    with p.expect_download() as d:
+        p.click("#rp-export")
+    raw = open(d.value.path(), "rb").read()
+    fresh = p.context.browser.new_context()  # 另一台電腦：沒有任何暫存
+    try:
+        q = fresh.new_page()
+        q.goto(page_html)
+        card, btn, note = _parts(q, "a-1")
+        assert btn.get_attribute("aria-pressed") == "false"
+        upload(q, raw)
+        assert btn.get_attribute("aria-pressed") == "true"
+        assert note.input_value() == "想左右對照"
+        assert note.get_attribute("placeholder") == LAYOUT_HINT
+        assert q.evaluate("document.activeElement.getAttribute('data-field')") is None
+    finally:
+        fresh.close()
+
+
+def test_layout_button_in_preview_page(browser_page, tmp_page):
+    p = browser_page
+    p.goto(build_page(tmp_page, preview=True).html_path.resolve().as_uri())
+    card, btn, note = _parts(p, "a-1")
+    btn.click()
+    assert btn.get_attribute("aria-pressed") == "true"
+    assert note.get_attribute("placeholder") == LAYOUT_HINT
+
+
+def test_layout_no_horizontal_scroll_at_320(browser_page, page_html):
+    p = browser_page
+    p.set_viewport_size({"width": 320, "height": 800})
+    p.goto(page_html)
+    _parts(p, "a-1")[1].click()
+    assert p.evaluate("document.documentElement.scrollWidth <= window.innerWidth")
+    assert p.locator('#rp-filters button[data-filter="layout"]').is_visible()
