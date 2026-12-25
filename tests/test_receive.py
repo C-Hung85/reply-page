@@ -3,6 +3,8 @@ import http.client
 import json
 import re
 import socket
+import subprocess
+import sys
 import threading
 import time
 from contextlib import contextmanager
@@ -186,3 +188,19 @@ def test_leaves_a_newer_receiver_alone(page):
         assert _post(info, _body(page)).status == 200
         t.join(5)
     assert _sidecar(page).read_text(encoding="utf-8") == "newer"
+
+
+def test_documented_command_works(page):
+    """說明文件的指令帶 -I：同資料夾的模組要自己加進路徑。"""
+    r = subprocess.run([sys.executable, "-I", receive.__file__, str(page), "--hours", "0.0001"],
+                       capture_output=True, text=True, encoding="utf-8", timeout=20)
+    assert r.returncode == 2 and r.stdout.startswith("READY"), r.stderr
+
+
+def test_page_built_before_the_button_existed(page, capsys):
+    """同一輪重新建置會沿用舊頁面，所以不能只說「請重新建置」。"""
+    review = page / "review.html"
+    review.write_text(review.read_text(encoding="utf-8").replace("rp-send", "x"), encoding="utf-8")
+    assert receive.main([str(page), "--hours", "0.0001"]) == 1
+    err = capsys.readouterr().err
+    assert "下載回覆檔" in err and "build.py" not in err and not (page / ".receiver").exists()

@@ -322,7 +322,9 @@ def test_approve_without_text_has_no_diff(browser_page, make, width):
     p = browser_page
     errors = []
     p.on("pageerror", lambda e: errors.append(str(e)))
-    p.on("console", lambda m: errors.append(m.text) if m.type == "error" else None)
+    # 沒開接收程式時，嘗試載入 .receiver/receiver.js 會留下一則找不到檔案的訊息
+    p.on("console", lambda m: errors.append(m.text)
+         if m.type == "error" and "/.receiver/receiver.js" not in m.location["url"] else None)
 
     def drop_text(d):
         for k in ("before", "after"):

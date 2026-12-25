@@ -13,9 +13,11 @@ import threading
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 
-from rp_replies import (LIMITS, ReplyError, load_snapshot, parse_reply_file, reply_filename,
+sys.path.insert(0, str(Path(__file__).parent))
+
+from rp_replies import (LIMITS, ReplyError, load_snapshot, parse_reply_file, reply_filename,  # noqa: E402
                         validate_reply)
-from site_pack import SiteError, page_info
+from site_pack import SiteError, page_info  # noqa: E402
 
 DIR = ".receiver"
 
@@ -121,6 +123,11 @@ def _write(path: Path, content: bytes) -> Path:
 
 def serve(page_dir: Path, seconds: float) -> int:
     page = page_info(page_dir)
+    if 'id="rp-send"' not in (page_dir / "review.html").read_text(encoding="utf-8"):
+        # 同一輪重新建置會沿用當時的頁面
+        print("這一輪的頁面是舊版 skill 建置的，沒有送出按鈕；請用頁面上的「下載回覆檔」或「複製全文」，下一輪起才能送出",
+              file=sys.stderr)
+        return 1
     snapshot = load_snapshot(page_dir, page["round"])
     try:
         server = Server()

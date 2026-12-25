@@ -17,7 +17,7 @@ uv run --no-project python -I <skill>/scripts/receive.py <頁面資料夾>
 | 你是 | 怎麼在背景執行 | 收到後 |
 |---|---|---|
 | Claude Code | Bash 工具，`run_in_background: true` | 你會自動接續 |
-| Codex | `exec_command`，`sandbox_permissions: "require_escalated"`（沙箱擋住 uv 的快取），使用者可能要核准一次 | **你不會自動接續**，等使用者說「填好了」 |
+| Codex | `exec_command`，`sandbox_permissions: "require_escalated"`（沙箱擋住 uv 的快取），使用者可能要核准；之後的 `readback.py`、`merge.py` 也一樣 | **你不會自動接續**，等使用者說「填好了」 |
 | Antigravity | `run_command`，`IsDaemon:false`、`WaitMsBeforeAsync:500`，使用者可能要核准一次 | 你會自動接續 |
 
 看到 `READY` 或指令轉到背景後，就結束這個回合。**不要輪詢或等待**，那會一直消耗 token。
@@ -43,6 +43,7 @@ uv run --no-project python -I <skill>/scripts/merge.py <頁面資料夾>
 ## 沒有成功時
 
 - `TIMEOUT`（結束碼 2）：沒有人送出。問使用者要不要再開一次。
+- 訊息說頁面是舊版建置的：這一輪改用下載或複製，不要為了按鈕重建或改輪次。
 - 結束碼 3，或被沙箱、權限擋下：不繞過，請使用者改用「下載回覆檔」或「複製全文」。
 - 頁面顯示「送不出去」：接收程式已經不在。回覆還在使用者的瀏覽器裡，再啟動一次後切回頁面即可。
 - `.receiver/` 不進 repo。`receiver.js` 裡有這次的密碼，不要貼到對話裡。
