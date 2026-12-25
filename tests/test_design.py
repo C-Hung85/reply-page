@@ -140,3 +140,53 @@ def test_missing_front_matter():
 def test_unclosed_front_matter():
     message = error("---\na: 1\n")
     assert "第 1 行" in message and "---" in message
+
+
+@pytest.mark.parametrize("body, line", [
+    ("colors:\n\u3000\u3000primary: red\n", 3),
+    ("colors:\n\u00a0 primary: red\n", 3),
+    ("colors:\n  \u3000primary: red\n", 3),
+    ("a: 1\n\u2003b: 2\n", 3),
+    ("a:\n\u3000- x\n", 3),
+    ("a:\n- x\n\u3000\u3000b: 1\n", 4),
+])
+def test_non_ascii_indentation_is_an_error(body, line):
+    message = error(doc(body))
+    assert f"第 {line} 行" in message and "半形空格" in message
+
+
+def test_only_space_and_tab_are_yaml_whitespace():
+    body = "a: x\u3000#y\nb: x\u3000\nc: x\u00a0\nd\u3000: 1\n"
+    assert parse_design(doc(body)) == {
+        "a": "x\u3000#y", "b": "x\u3000", "c": "x\u00a0", "d\u3000": "1"}
+    assert "第 1 行" in error("---\u3000\na: 1\n---\n")
+
+
+def test_single_line_lists_with_quotes_and_brackets():
+    body = ('a: ["x # y"]\nb: ["]", \'[\', it\'s]  # ]\nc: [[1, 2], {k: "}"}]\n'
+            "d:\n- \"x # y\"  # c\n- [a, \"b\"]\n- {k: v}\n- \"section\": 'x'\n"
+            "  reason: it's\n- note: |\n    \"沒有結束\n    [\n  other: >-\n    'x\n"
+            "- |\n  \"x\n- a # b: \"c\ne: 1\n")
+    assert parse_design(doc(body)) == {
+        "a": None, "b": None, "c": None, "d": None, "e": "1"}
+
+
+@pytest.mark.parametrize("body, line, words", [
+    ('a:\n- "x\nb: 1"\nc: 2\n', 3, "引號"),
+    ("a:\n- 'x\nb: 1'\n", 3, "引號"),
+    ("a:\n- [x,\nb: 1]\n", 3, "清單"),
+    ("a:\n- {k: v,\nb: 1}\n", 3, "括號"),
+    ('a:\n- k: "x\nb: 1"\n', 3, "引號"),
+    ('a:\n- k: 1\n  j: "x\nb: 1"\n', 4, "引號"),
+    ('a:\n- - "x\nb: 1"\n', 3, "引號"),
+    ('a:\n- &n "x\nb: 1"\n', 3, "引號"),
+    ('a:\n- "k\n  l": 1\n', 3, "引號"),
+    ('a: ["x, y]\nb: 1\n', 2, "引號"),
+    ('a: ["]"\nb: 1\n', 2, "清單"),
+    ("a: [x] y\n", 2, "清單"),
+    ('a: "\\ud800"\n', 2, "跳脫"),
+    ('a: "\\udfff"\n', 2, "跳脫"),
+])
+def test_unclosed_values_and_surrogates_are_errors(body, line, words):
+    message = error(doc(body))
+    assert f"第 {line} 行" in message and words in message
