@@ -1,4 +1,5 @@
-"""DESIGN.md 開頭 YAML 的讀取。"""
+"""DESIGN.md 的讀取，以及對應到頁面變數。"""
+import re
 import sys
 from pathlib import Path
 
@@ -6,7 +7,8 @@ import pytest
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "skill" / "scripts"))
 
-from rp_design import DesignError, parse_design  # noqa: E402
+from rp_design import (  # noqa: E402
+    COMPONENTS, RANGES, DesignError, contrast, parse_design, resolve_design)
 
 BASIC = ('---\nname: "A # b"\ncolors:\n  primary: "#1a5fb4"  # 主色\n'
          '  "on-primary": \'#fff\'\n---\n# 內文\n')
@@ -190,3 +192,575 @@ def test_single_line_lists_with_quotes_and_brackets():
 def test_unclosed_values_and_surrogates_are_errors(body, line, words):
     message = error(doc(body))
     assert f"第 {line} 行" in message and words in message
+
+
+# ---------- 對應到頁面 ----------
+
+def css_vars(design, mode):
+    """某個模式下生效的變數（不含 color-scheme）。"""
+    base, _, dark = design.css.partition("@media (prefers-color-scheme: dark)")
+    found = dict(re.findall(r"--([\w-]+): ([^;]+);", base))
+    if mode == "dark":
+        found.update(re.findall(r"--([\w-]+): ([^;]+);", dark))
+    return found
+
+
+def light(tokens):
+    return css_vars(resolve_design(tokens), "light")
+
+
+def nest(path, value):
+    """nest("a.b", v) → {"a": {"b": v}}"""
+    for part in reversed(path.split(".")):
+        value = {part: value}
+    return value
+
+
+def merge(*parts):
+    out = {}
+    for part in parts:
+        for key, value in part.items():
+            both = isinstance(value, dict) and isinstance(out.get(key), dict)
+            out[key] = merge(out[key], value) if both else value
+    return out
+
+
+def design_error(tokens):
+    with pytest.raises(DesignError) as info:
+        resolve_design(tokens)
+    return str(info.value)
+
+
+PAIRED = {"colors": {"light": {"background": "#ffffff"}, "dark": {"background": "#000000"}}}
+
+
+@pytest.mark.parametrize("var, first, second, neither", [
+    ("bg", "background", "surface", "#f6f7f9"),
+    ("surface", "surface-container", "surface", "#f6f7f9"),
+    ("page-fg", "on-background", "on-surface", "#000000"),
+    ("surface-fg", "on-surface", "on-background", "#000000"),
+    ("page-muted", "on-surface-variant", None, "#565657"),
+    ("surface-muted", "on-surface-variant", None, "#565657"),
+    ("line", "outline", None, "#c5c6c7"),
+    ("accent", "primary", None, "#1a5fb4"),
+    ("accent-fg", "on-primary", None, "#ffffff"),
+    ("danger", "error", None, "#c0392b"),
+    ("stale", "warning", None, "#d9822b"),
+])
+def test_colour_priority(var, first, second, neither):
+    assert light({"colors": {"other": "#123456"}})[var] == neither
+    if second:
+        assert light({"colors": {second: "#fafafa"}})[var] == "#fafafa"
+        assert light({"colors": {second: "#fafafa", first: "#fbfbfb"}})[var] == "#fbfbfb"
+    else:
+        assert light({"colors": {first: "#fbfbfb"}})[var] == "#fbfbfb"
+
+
+def test_derived_colours():
+    found = light({"colors": {"background": "#ffffff", "on-background": "#000000"}})
+    assert found["surface"] == "#ffffff"
+    assert found["page-muted"] == found["surface-muted"] == "#595959"
+    assert found["line"] == "#cccccc"
+    dark = resolve_design({"colors": {"background": "#101010", "surface": "#202020"}})
+    assert css_vars(dark, "light")["page-fg"] == "#ffffff"
+    assert light({"colors": {"primary": "#ffee00"}})["accent-fg"] == "#000000"
+
+
+@pytest.mark.parametrize("colors, scheme, bg", [
+    ({"background": "#ffffff"}, "light", "#ffffff"),
+    ({"background": "#111111"}, "dark", "#111111"),
+    ({"primary": "#1a5fb4"}, "light", "#f6f7f9"),
+    ({"light": {"primary": "#1a5fb4"}}, "light", "#f6f7f9"),
+    ({"dark": {"primary": "#6ea8fe"}}, "dark", "#14171a"),
+    ({"dark": {"primary": "#6ea8fe"}, "background": "#222222"}, "dark", "#222222"),
+    ({"light": {"background": "#fefefe"}, "background": "#222222"}, "light", "#fefefe"),
+])
+def test_fixed_scheme(colors, scheme, bg):
+    design = resolve_design({"colors": colors})
+    assert design.scheme == scheme
+    assert design.css.count(":root") == 1 and "@media" not in design.css
+    assert f"color-scheme: {scheme};" in design.css
+    assert css_vars(design, "light")["bg"] == bg
+
+
+def test_two_groups_follow_the_system():
+    design = resolve_design({"colors": {
+        "primary": "#1a5fb4", "light": {"background": "#ffffff"},
+        "dark": {"primary": "#6ea8fe"}}})
+    assert design.scheme == "auto"
+    assert "@media (prefers-color-scheme: dark)" in design.css
+    assert css_vars(design, "light")["bg"] == "#ffffff"
+    assert css_vars(design, "light")["accent"] == "#1a5fb4"
+    assert css_vars(design, "dark")["bg"] == "#14171a"  # 內建深色的底色
+    assert css_vars(design, "dark")["accent"] == "#6ea8fe"
+
+
+@pytest.mark.parametrize("colors", [None, {"primary": None}, {"dark": {"primary": None}}])
+def test_empty_colours_count_as_absent(colors):
+    assert resolve_design({"colors": colors}).scheme == "auto"
+
+
+def test_built_in_colours_follow_the_page_brightness():
+    found = light({"colors": {"background": "#101418"}})
+    assert found["accent"] == "#6ea8fe" and found["notice-bg"] == "#4a3b10"
+
+
+def test_fonts_only_keeps_both_schemes_without_warnings():
+    design = resolve_design({"typography": {"body": {"fontFamily": "Georgia, serif"}}})
+    assert design.scheme == "auto" and design.warnings == []
+    assert css_vars(design, "light")["bg"] == "#f6f7f9"
+    assert css_vars(design, "dark")["bg"] == "#14171a"
+
+
+def test_component_colours_without_colors_are_checked_in_both_modes():
+    design = resolve_design({"components": {"card": {"textColor": "#000000"}}})
+    assert design.scheme == "auto"
+    assert css_vars(design, "light")["card-fg"] == css_vars(design, "dark")["card-fg"] == "#000000"
+    assert any("深色模式" in w and "卡片" in w for w in design.warnings)
+    assert not any("淺色模式" in w for w in design.warnings)
+
+
+# ---------- 參照 ----------
+
+def test_references():
+    tokens = merge(PAIRED, {"colors": {
+        "light": {"surface": "#fafafa", "ink": "#222222"},
+        "dark": {"surface": "#0a0a0a", "ink": "#dddddd", "deep": "{colors.ink}"},
+        "a": "{colors.b}", "b": "{colors.ink}"},
+        "components": {"input": {"backgroundColor": "{colors.surface}", "textColor": "{colors.a}"},
+                       "notice": {"backgroundColor": "{colors.dark.surface}",
+                                  "textColor": "{colors.dark.deep}"}}})
+    design = resolve_design(tokens)
+    for mode, bg, fg in (("light", "#fafafa", "#222222"), ("dark", "#0a0a0a", "#dddddd")):
+        found = css_vars(design, mode)
+        assert (found["input-bg"], found["input-fg"]) == (bg, fg)
+        assert (found["notice-bg"], found["notice-fg"]) == ("#0a0a0a", "#dddddd")
+
+
+def test_reference_errors_name_the_path():
+    message = design_error({"components": {"button": {"textColor": "{colors.nope}"}}})
+    assert "components.button.textColor" in message and "{colors.nope}" in message
+    message = design_error({"colors": {"primary": "{colors.a}", "a": "{colors.primary}"}})
+    assert "colors.primary" in message and "colors.a" in message and "循環" in message
+    # 只有一種模式找不到時，要說是哪一種
+    message = design_error(merge(PAIRED, {"colors": {"dark": {"x": "#111111"}, "primary": "{colors.x}"}}))
+    assert "淺色模式" in message
+
+
+def test_typography_reference_and_inline_group():
+    title = {"fontFamily": "Georgia", "fontSize": "22px", "fontWeight": "bold",
+             "lineHeight": "1.5", "letterSpacing": "1px"}
+    by_reference = light({"typography": {"title": title},
+                          "components": {"button": {"typography": "{typography.title}"}}})
+    inline = light({"components": {"button": {"typography": title}}})
+    for found in (by_reference, inline):
+        assert found["btn-font"].startswith('"Georgia", ')
+        assert found["btn-size"] == "1.375rem" and found["btn-weight"] == "700"
+        assert found["btn-lh"] == "1.5" and found["btn-ls"] == "1px"
+    assert "components.button.typography" in design_error(
+        {"components": {"button": {"typography": "16px"}}})
+
+
+def test_component_typography_only_overrides_what_it_sets():
+    found = light({"typography": {"label": {"fontSize": "14px", "fontWeight": "500"}},
+                   "components": {"button": {"typography": {"fontSize": "18px"}}}})
+    assert found["btn-size"] == "1.125rem" and found["btn-weight"] == "500"
+
+
+# ---------- 顏色寫法 ----------
+
+@pytest.mark.parametrize("text, value", [
+    ("#AbC", "#aabbcc"), ("#AABBCC", "#aabbcc"), ("rgb(1, 2, 3)", "#010203"),
+    ("rgb(1 2 3)", "#010203"), ("rgb(100%, 0%, 20%)", "#ff0033"),
+    ("hsl(210, 50%, 40%)", "#336699"), ("hsl(210deg 50% 40%)", "#336699"),
+    ("hsl(-150, 50%, 40%)", "#336699"),
+    ("rebeccapurple", "#663399"), ("White", "#ffffff"),
+])
+def test_colour_formats(text, value):
+    assert light({"colors": {"primary": text}})["accent"] == value
+
+
+BAD_COLOURS = ["oklch(0.5 0.1 200)", "#11223344", "rgba(0,0,0,.5)", "transparent",
+               "currentColor", "rgb(300, 0, 0)", "rgb(1, 2)", "hsl(210, 50, 40)", "#12", ""]
+
+
+@pytest.mark.parametrize("text", BAD_COLOURS)
+def test_unreadable_colours(text):
+    message = design_error({"colors": {"primary": text}})
+    assert "colors.primary" in message and "#RRGGBB" in message
+    assert resolve_design({"colors": {"primary": "#123456", "extra": text}})
+
+
+# ---------- 元件 ----------
+
+GROUP = {"fontFamily": "Georgia", "fontSize": "20px", "fontWeight": "600",
+         "lineHeight": "1.6", "letterSpacing": "1px"}
+VALUES = {
+    "textColor": ("#010203", {"fg": "#010203"}),
+    "backgroundColor": ("#fdfcfb", {"bg": "#fdfcfb"}),
+    "typography": (GROUP, {"size": "1.25rem", "weight": "600", "lh": "1.6", "ls": "1px"}),
+    "borderColor": ("#040506", {"border": "#040506"}),
+    "borderWidth": ("3px", {"border": "3px"}),
+    "borderStyle": ("dashed", {"border": "dashed"}),
+    "rounded": ("5px", {"radius": "5px"}),
+    "padding": ("20px", {"pad": "20px"}),
+    "shadow": ("1px 2px 3px #000", {"shadow": "1px 2px 3px #000000"}),
+}
+
+
+@pytest.mark.parametrize("name, prop", [
+    (name, prop) for name, component in COMPONENTS.items() for prop in component.properties])
+def test_every_component_property_reaches_its_variable(name, prop):
+    value, expected = VALUES[prop]
+    design = resolve_design({"components": {name: {prop: value}}})
+    prefix = COMPONENTS[name].prefix
+    for suffix, text in expected.items():
+        # 狀態粗線只有顏色，變數名稱沒有屬性
+        var = prefix if prefix in ("answered", "stale") else f"{prefix}-{suffix}"
+        assert text in css_vars(design, "light")[var].split(" " if suffix == "border" else "\0")
+        assert text in css_vars(design, "dark")[var]
+    assert design.unused == []
+
+
+def test_component_table_matches_the_spec():
+    text, border = {"textColor", "typography"}, {"borderColor", "borderWidth", "borderStyle"}
+    fill, corner = {"backgroundColor"}, {"rounded"}
+    assert {name: set(c.properties) for name, c in COMPONENTS.items()} == {
+        "page-title": text, "round-badge": text | fill | border | corner,
+        "group-title": text | border,
+        "card": {"textColor", "padding", "shadow"} | fill | border | corner,
+        "card-answered": {"borderColor"}, "card-stale": {"borderColor"}, "question": text,
+        "button": text | fill | border | corner | {"shadow"},
+        "button-selected": {"textColor", "shadow"} | fill | border,
+        "input": {"textColor"} | fill | border | corner,
+        "notice": {"textColor"} | fill | border | corner,
+        "diff-removed": {"textColor"} | fill, "diff-added": {"textColor"} | fill,
+        "shot": border | corner}
+
+
+def test_card_colours_do_not_reach_buttons_and_inputs():
+    base = {"colors": {"background": "#ffffff", "on-background": "#000000"}}
+    card = {"components": {"card": {"textColor": "#ffffff", "backgroundColor": "#000000"}}}
+    before, after = light(base), light(merge(base, card))
+    changed = {name for name in before if before[name] != after[name]}
+    assert changed == {"card-fg", "card-bg", "card-muted", "question-fg"}
+    assert after["card-muted"] == "#a6a6a6"
+
+
+@pytest.mark.parametrize("card, width", [
+    ({"borderWidth": "1px"}, "5px"), ({"borderWidth": "6px"}, "9px"),
+    ({"borderWidth": "6px", "borderStyle": "none"}, "5px")])
+def test_state_line_is_wider_than_the_card_border(card, width):
+    assert light({"components": {"card": card}})["state-width"] == width
+
+
+def test_rounded_levels():
+    found = light({"rounded": {"sm": "2px", "md": "20px", "lg": "30px"}})
+    assert {n: found[n] for n in ("shot-radius", "btn-radius", "input-radius", "notice-radius",
+                                  "box-radius", "card-radius", "textarea-radius", "sync-radius")} == {
+        "shot-radius": "2px", "btn-radius": "20px", "input-radius": "20px",
+        "notice-radius": "20px", "box-radius": "20px", "card-radius": "30px",
+        "textarea-radius": "16px", "sync-radius": "6px"}
+    found = light({"rounded": {"md": "4px"}, "components": {"input": {"rounded": "3px"}}})
+    assert (found["btn-radius"], found["input-radius"]) == ("4px", "3px")
+    assert (found["textarea-radius"], found["sync-radius"]) == ("3px", "4px")
+
+
+def test_header_controls():
+    controls = ("who-btn-fg", "notice-btn-fg", "notice-input-fg")
+    found = light({"components": {"button": {"textColor": "#111111"}, "input": {"textColor": "#222222"}}})
+    assert [found[n] for n in controls] == ["#111111", "#111111", "#222222"]
+    found = light({"colors": {"on-surface": "#333333"}})
+    assert [found[n] for n in controls] == ["#333333"] * 3
+    found = light({"rounded": {"md": "4px"}})
+    assert [found[n] for n in controls] == ["#5d6874", "#6b4e00", "#6b4e00"]
+
+
+def test_selected_button_keeps_the_border_size():
+    button = {"components": {"button": {"borderWidth": "3px", "borderStyle": "dashed", "shadow": "1px 1px #000"}}}
+    found = light(button)
+    assert found["btn-border"] == "3px dashed #d5dae0" and found["on-border"] == "3px dashed #1a5fb4"
+    assert found["on-shadow"] == "1px 1px 0px #000000"
+    own = {"components": {"button-selected": {"borderWidth": "2px", "borderStyle": "solid", "shadow": "none"}}}
+    found = light(merge(button, own))
+    assert found["on-border"] == "2px solid #1a5fb4" and found["on-shadow"] == "none"
+
+
+def test_shadows():
+    def shadow(text, **extra):
+        return light({"components": {"card": {"shadow": text}}, **extra})["card-shadow"]
+    assert shadow("none") == "none"
+    assert shadow("0 2px 8px rgba(0, 0, 0, .2)") == "0px 2px 8px rgba(0, 0, 0, 0.2)"
+    assert shadow("0 .25rem rgb(1 2 3 / 50%)") == "0px 4px 0px rgba(1, 2, 3, 0.5)"
+    assert shadow("4px 4px {colors.ink}", colors={"ink": "#123456"}) == "4px 4px 0px #123456"
+    for bad in ("2px", "1px 1px 1px 1px #000", "inset 0 1px #000", "#000 1px 1px", "2 2 #000",
+                "1px 1px #0008", "1px 1px, 2px 2px #000"):
+        assert "components.card.shadow" in design_error({"components": {"card": {"shadow": bad}}})
+
+
+# ---------- 上下限 ----------
+
+def limits(path, var, low, high, below, above, unit="px", out=None):
+    out = out or (lambda n: f"{n:g}{unit}")
+    return pytest.param(path, var, low, high, below, above, unit, out, id=path)
+
+
+def rem(n):
+    return f"{n / 16:g}rem"
+
+
+TEXT_OF = "components.{}.typography.{}".format
+
+
+@pytest.mark.parametrize("path, var, low, high, below, above, unit, out", [
+    limits("typography.body.fontSize", "body-size", 15, 20, 14, 21, out=rem),
+    limits("typography.label.fontSize", "btn-size", 13, 24, 12, 25, out=rem),
+    limits(TEXT_OF("question", "fontSize"), "question-size", 13, 24, 12, 25, out=rem),
+    limits(TEXT_OF("round-badge", "fontSize"), "badge-size", 13, 24, 12, 25, out=rem),
+    limits(TEXT_OF("group-title", "fontSize"), "group-size", 16, 32, 15, 33, out=rem),
+    limits("typography.title.fontSize", "title-size", 20, 48, 19, 49, out=rem),
+    limits("typography.body.lineHeight", "body-lh", 1.4, 2, 1.3, 2.1, ""),
+    limits(TEXT_OF("question", "lineHeight"), "question-lh", 1.4, 2, 1.3, 2.1, ""),
+    limits("typography.title.lineHeight", "title-lh", 1.1, 2, 1, 2.1, ""),
+    limits("typography.label.lineHeight", "btn-lh", 1.1, 2, 1, 2.1, ""),
+    limits("typography.body.letterSpacing", "body-ls", -.5, 2, -1, 3),
+    limits("spacing.page-width", "page-width", 560, 960, 500, 1200),
+    limits("spacing.card-gap", "card-gap", 6, 32, 2, 40),
+    limits("spacing.card-padding", "card-pad", 8, 32, 4, 40),
+    limits("components.card.padding", "card-pad", 8, 32, 4, 40),
+    limits("rounded.lg", "card-radius", 0, 32, -1, 33),
+    limits("rounded.sm", "shot-radius", 0, 32, -1, 33),
+    limits("components.notice.rounded", "notice-radius", 0, 32, -1, 33),
+    limits("components.button.rounded", "btn-radius", 0, 9999, -1, 10000),
+    limits("components.input.rounded", "input-radius", 0, 9999, -1, 10000),
+    limits("components.round-badge.rounded", "badge-radius", 0, 9999, -1, 10000),
+])
+def test_ranges(path, var, low, high, below, above, unit, out):
+    for given, used, warned in ((low, low, 0), (high, high, 0), (below, low, 1), (above, high, 1)):
+        design = resolve_design(nest(path, f"{given}{unit}"))
+        assert css_vars(design, "light")[var] == out(used)
+        assert len(design.warnings) == warned
+        assert all(path in w and f"{given}{unit}" in w for w in design.warnings)
+
+
+@pytest.mark.parametrize("name", ["card", "button", "input", "notice", "shot", "round-badge", "group-title"])
+def test_border_width_range(name):
+    for given, used, warned in ((0, 0, 0), (6, 6, 0), (-1, 0, 1), (7, 6, 1)):
+        design = resolve_design({"components": {name: {"borderWidth": f"{given}px"}}})
+        border = css_vars(design, "light")[f"{COMPONENTS[name].prefix}-border"]
+        assert border.startswith(f"{used}px solid #") and len(design.warnings) == warned
+
+
+def test_shadow_ranges():
+    design = resolve_design({"components": {"card": {"shadow": "-1px 13px 33px #000"}}})
+    assert css_vars(design, "light")["card-shadow"] == "0px 12px 32px #000000"
+    assert len(design.warnings) == 3
+    assert resolve_design({"components": {"card": {"shadow": "0 12px 32px #000"}}}).warnings == []
+
+
+def test_range_table_matches_the_spec():
+    assert set(RANGES.values()) == {
+        (15, 20, "px"), (13, 24, "px"), (16, 32, "px"), (20, 48, "px"), (1.4, 2, ""), (1.1, 2, ""),
+        (-0.5, 2, "px"), (560, 960, "px"), (6, 32, "px"), (8, 32, "px"), (0, 32, "px"),
+        (0, 9999, "px"), (0, 6, "px"), (0, 12, "px")}
+    assert len(RANGES) == 15
+
+
+def test_units():
+    assert light({"typography": {"title": {"fontSize": "1.25rem"}}})["title-size"] == "1.25rem"
+    assert light({"typography": {"title": {"fontSize": "20px"}}})["title-size"] == "1.25rem"
+    assert light({"typography": {"title": {"fontSize": "2em"}}})["title-size"] == "2rem"
+    assert light({"typography": {"title": {"letterSpacing": "0.05em"}}})["title-ls"] == "0.8px"
+    assert light({"spacing": {"page-width": "800"}})["page-width"] == "800px"
+    assert light({"spacing": {"md": "16"}, "components": {"card": {"padding": "{spacing.md}"}}})["card-pad"] == "16px"
+    assert "card-pad" not in light({"rounded": {"lg": "0"}})  # 內建的上下 12、左右 14
+    assert "1.25rem" not in str(resolve_design({"typography": {"title": {"fontSize": "1.25rem"}}}).warnings)
+
+
+def test_line_height_as_length_uses_its_own_font_size():
+    found = light({"typography": {"title": {"fontSize": "30px", "lineHeight": "36px"},
+                                  "body": {"fontSize": "20px", "lineHeight": "30px"},
+                                  "label": {"lineHeight": "24px"}}})
+    assert (found["title-lh"], found["body-lh"], found["btn-lh"]) == ("1.2", "1.5", "1.2")
+    # 沒寫字級時用內建的 1.35rem；字級超出範圍時用調整後的
+    assert light({"typography": {"title": {"lineHeight": "27px"}}})["title-lh"] == "1.25"
+    assert light({"typography": {"title": {"fontSize": "10px", "lineHeight": "30px"}}})["title-lh"] == "1.5"
+
+
+@pytest.mark.parametrize("text, out", [("normal", "400"), ("bold", "700"), ("100", "100"), ("900", "900"), ("450", "450")])
+def test_font_weight(text, out):
+    assert light(nest("typography.body.fontWeight", text))["body-weight"] == out
+
+
+# ---------- 字體 ----------
+
+def test_font_family_names():
+    def font(text):
+        return light(nest("typography.body.fontFamily", text))["body-font"]
+    assert font('思源宋體, "Noto Serif TC", serif') == (
+        '"思源宋體", "Noto Serif TC", serif, "Source Han Serif TC", "Songti TC", "PMingLiU"')
+    assert font("'Fira Code', monospace").startswith('"Fira Code", monospace, ui-monospace, "Consolas"')
+    sans = '"Noto Sans TC", "PingFang TC", "Microsoft JhengHei", system-ui, sans-serif'
+    assert font("Inter") == f'"Inter", {sans}'
+    assert font("Inter, sans-serif") == (
+        '"Inter", sans-serif, "Noto Sans TC", "PingFang TC", "Microsoft JhengHei", system-ui')
+    assert font('"A, B"') == f'"A, B", {sans}'
+
+
+@pytest.mark.parametrize("text", ['"Inter', "Inter'", 'In"ter"', "A,,B", "", "A(B)", "<b>", "A\nB"])
+def test_bad_font_names(text):
+    assert "typography.body.fontFamily" in design_error(nest("typography.body.fontFamily", text))
+
+
+# ---------- 拒絕的數值 ----------
+
+EVIL = ["url(x)", "</style>", ";", "{", "}", "\\", "/*"]
+PATHS = {"colors.primary": "#123456", "typography.body.fontFamily": "Inter",
+         "typography.body.fontSize": "16px", "typography.body.fontWeight": "400",
+         "typography.body.lineHeight": "1.5", "typography.body.letterSpacing": "0",
+         "rounded.md": "4px", "spacing.page-width": "800px", "components.card.padding": "12px",
+         "components.card.borderWidth": "1px", "components.card.borderStyle": "solid",
+         "components.card.borderColor": "red", "components.card.shadow": "0 1px #000"}
+
+
+@pytest.mark.parametrize("path", PATHS)
+def test_values_that_could_escape_are_rejected(path):
+    for evil in EVIL:
+        for text in (evil, PATHS[path] + evil, f"{PATHS[path]} {evil}"):
+            assert path in design_error(nest(path, text))
+
+
+@pytest.mark.parametrize("path, value", [
+    ("typography.body.fontSize", "16"), ("typography.body.fontSize", "120%"), ("typography.body.fontSize", "１６px"),
+    ("typography.body.fontWeight", "1000"), ("typography.body.fontWeight", "bolder"),
+    ("typography.body.lineHeight", "150%"), ("rounded.md", "8"), ("components.card.padding", "8px 12px"),
+    ("components.card.borderStyle", "groove"), ("spacing.page-width", "80ch"), ("spacing.page-width", "calc(1px)"),
+])
+def test_unreadable_values(path, value):
+    message = design_error(nest(path, value))
+    assert path in message and value in message
+
+
+@pytest.mark.parametrize("tokens, path", [
+    ({"colors": "red"}, "colors"), ({"components": {"card": "red"}}, "components.card"),
+    ({"typography": {"body": "16px"}}, "typography.body"),
+    ({"colors": {"primary": {"a": "#fff"}}}, "colors.primary")])
+def test_wrong_shape(tokens, path):
+    assert path in design_error(tokens)
+
+
+# ---------- 對比 ----------
+
+def test_contrast():
+    assert contrast("#000000", "#ffffff") == pytest.approx(21)
+    assert contrast("#ffffff", "#777777") == pytest.approx(4.48, abs=.01)
+    assert contrast("#123456", "#123456") == 1
+
+
+def test_contrast_warning_names_mode_sides_and_ratio():
+    design = resolve_design(merge(PAIRED, {"components": {
+        "button": {"textColor": "#777777", "backgroundColor": "#ffffff"}}}))
+    found = [w for w in design.warnings if "按鈕的文字" in w]
+    assert len(found) == 2 and "淺色模式" in found[0] and "深色模式" in found[1]
+    # 4.48 不能四捨五入成 4.5，否則看起來已經達標
+    assert "#777777" in found[0] and "#ffffff" in found[0] and "按鈕的底色" in found[0]
+    assert "4.4:1" in found[0] and "4.5:1" in found[0] and "\n" not in found[0]
+    fixed = resolve_design({"colors": {"background": "#000000", "on-background": "#333333"}})
+    assert fixed.warnings and all("深色模式" in w for w in fixed.warnings)
+
+
+@pytest.mark.parametrize("tokens, label", [
+    ({"colors": {"on-background": "#aaaaaa", "on-surface": "#000000"}}, "頁面的文字"),
+    ({"colors": {"on-surface-variant": "#aaaaaa"}}, "次要文字"),
+    ({"colors": {"primary": "#aaccff"}}, "強調色"),
+    ({"colors": {"error": "#ffaaaa"}}, "必填標記"),
+    ({"components": {"page-title": {"textColor": "#aaaaaa"}}}, "頁面標題"),
+    ({"components": {"group-title": {"textColor": "#aaaaaa"}}}, "分組標題"),
+    ({"components": {"question": {"textColor": "#aaaaaa"}}}, "題目"),
+    ({"components": {"card": {"textColor": "#aaaaaa"}}}, "卡片的文字"),
+    ({"components": {"button": {"textColor": "#aaaaaa"}}}, "按鈕的文字"),
+    ({"components": {"button-selected": {"textColor": "#1a5fb4"}}}, "已選按鈕的文字"),
+    ({"components": {"round-badge": {"textColor": "#1a5fb4"}}}, "輪次標籤的文字"),
+    ({"components": {"input": {"textColor": "#aaaaaa"}}}, "欄位的文字"),
+    ({"components": {"notice": {"textColor": "#eeeeee"}}}, "提示框的文字"),
+    ({"components": {"diff-removed": {"textColor": "#fbd5d5"}}}, "刪除內容的文字"),
+    ({"components": {"diff-added": {"textColor": "#cdeccd"}}}, "新增內容的文字"),
+])
+def test_every_text_pair_is_checked(tokens, label):
+    assert any("淺色模式" in w and label in w and "4.5:1" in w for w in resolve_design(tokens).warnings)
+
+
+def test_selected_button_must_stand_out():
+    same = {"textColor": "#000000", "backgroundColor": "#ffffff", "borderColor": "#000000"}
+    message = design_error({"components": {"button": same, "button-selected": same}})
+    assert "button-selected" in message and "淺色模式" in message
+    # 看不見的邊框不算差別
+    hidden = {"button": {**same, "borderWidth": "0"}, "button-selected": {**same, "borderColor": "#ff0000"}}
+    assert "button-selected" in design_error({"components": hidden})
+    design = resolve_design({"components": {
+        "button": same, "button-selected": {**same, "backgroundColor": "#dddddd"}}})
+    assert any("已選按鈕" in w and "3:1" in w for w in design.warnings)
+
+
+def test_required_mark_is_readable_on_dark_cards():
+    design = resolve_design({"colors": {"background": "#14171a", "surface-container": "#1e2227"}})
+    assert contrast(css_vars(design, "dark")["danger"], "#1e2227") >= 4.5
+    assert design.warnings == []
+
+
+# ---------- 沒用到與不認得 ----------
+
+def test_unused_and_unknown():
+    design = resolve_design({
+        "version": "alpha", "name": "x; y", "description": "d",
+        "colors": {"primary": "#1a5fb4", "secondary": "#333333", "tertiary": "#444444"},
+        "typography": {"body": {"fontSize": "16px", "fontFeature": "tnum"}},
+        "motion": {"fast": "1s"},
+        "components": {"button": {"textColor": "{colors.secondary}", "height": "20px"},
+                       "tooltip": {"textColor": "#ffffff"}}})
+    assert design.unused == ["colors.tertiary", "typography.body.fontFeature", "motion.fast",
+                             "components.button.height", "components.tooltip.textColor"]
+    assert len(design.warnings) == 2
+    assert "components.button.height" in design.warnings[0]
+    assert "components.tooltip" in design.warnings[1]
+
+
+def test_values_without_content_are_listed_as_unused():
+    design = resolve_design({"omitted": None, "typography": {"body": {"fontFamily": None}}})
+    assert design.unused == ["typography.body.fontFamily"] and "body-font" not in css_vars(design, "light")
+
+
+def test_empty_text_group_falls_through_to_the_next_name():
+    found = light({"typography": {"body": {"fontSize": None}, "body-md": {"fontSize": "18px"}}})
+    assert found["body-size"] == "1.125rem"
+
+
+def test_version_warning():
+    assert resolve_design({"version": "alpha"}).warnings == []
+    assert "beta" in resolve_design({"version": "beta"}).warnings[0]
+
+
+def test_border_colour_on_a_borderless_component_is_reported():
+    design = resolve_design({"components": {"notice": {"borderColor": "#000000"}}})
+    assert any("components.notice" in w and "borderWidth" in w for w in design.warnings)
+    assert resolve_design({"components": {"notice": {"borderColor": "#000000", "borderWidth": "0"}}}).warnings == []
+    assert resolve_design({"components": {"notice": {"borderStyle": "none"}}}).warnings == []
+
+
+def test_sources():
+    found = dict(resolve_design({
+        "colors": {"background": "#ffffff", "on-background": "#000000"},
+        "typography": {"h1": {"fontSize": "30px"}, "body": {"fontFamily": "Inter"}},
+        "components": {"button": {"backgroundColor": "#eeeeee"}}}).sources)
+    assert found["頁面的底色"] == "colors.background"
+    assert found["頁面的次要文字顏色"] == "推算"
+    assert found["強調色"] == "內建"
+    assert found["按鈕的底色"] == "components.button.backgroundColor"
+    assert found["欄位的底色"] == "colors.background"
+    assert found["頁面標題的字級"] == "typography.h1.fontSize"
+    assert found["頁面標題的字體"] == "typography.body.fontFamily"
+    assert found["頁面標題的粗細"] == "內建"
+    both = resolve_design({"colors": {"light": {"background": "#ffffff"}, "dark": {"primary": "#6ea8fe"}}}).sources
+    assert ("頁面的底色（淺色）", "colors.light.background") in both
+    assert ("頁面的底色（深色）", "內建") in both
+    assert len(both) == len({label for label, _ in both})

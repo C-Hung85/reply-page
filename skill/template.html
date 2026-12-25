@@ -35,7 +35,7 @@
   --del-fg: #8a1c1c; --del-bg: #fbd5d5; --ins-fg: #14561f; --ins-bg: #cdeccd;
   --shot-border: 1px solid var(--line); --shot-radius: 6px;
   /* 姓名提示框裡的按鈕與欄位、填寫者列的按鈕：沿用所在區塊的文字顏色 */
-  --notice-control-fg: var(--notice-fg); --who-btn-fg: var(--page-muted);
+  --notice-btn-fg: var(--notice-fg); --notice-input-fg: var(--notice-fg); --who-btn-fg: var(--page-muted);
 }
 @media (prefers-color-scheme: dark) {
   :root {
@@ -85,7 +85,8 @@ button[aria-pressed="true"] { color: var(--on-fg); background: var(--on-bg); bor
 button:focus-visible, input:focus-visible, textarea:focus-visible { outline: 3px solid var(--accent); outline-offset: 1px; }
 input[type=text] { min-height: 44px; padding: 6px 10px; color: var(--input-fg); background: var(--input-bg); border: var(--input-border); border-radius: var(--input-radius); }
 textarea { width: 100%; min-height: 64px; padding: 8px 10px; color: var(--input-fg); background: var(--input-bg); border: var(--input-border); border-radius: var(--textarea-radius); resize: vertical; }
-#rp-identity button, #rp-identity input { color: var(--notice-control-fg); }
+#rp-identity button { color: var(--notice-btn-fg); }
+#rp-identity input { color: var(--notice-input-fg); }
 .group-head { display: flex; justify-content: space-between; align-items: baseline; margin-top: 22px; border-bottom: var(--group-border); }
 h2.group-title { margin: 0; color: var(--group-fg); font-family: var(--group-font); font-size: var(--group-size); font-weight: var(--group-weight); line-height: var(--group-lh); letter-spacing: var(--group-ls); }
 .group-count { color: var(--page-muted); font-size: .9rem; }
