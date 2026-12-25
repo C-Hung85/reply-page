@@ -10,6 +10,7 @@ _BLOCK_RE = re.compile(r"[|>][0-9+-]*(?:[ \t]+#.*)?")
 _PROPERTY_RE = re.compile(r"(?:[&!][^ \t]*[ \t]+)+")  # 值前面的錨點與 tag
 _QUOTED_RE = {'"': re.compile(r'"((?:[^"\\]|\\.)*)"'), "'": re.compile(r"'((?:[^']|'')*)'")}
 _ESCAPE_RE = re.compile(r"\\(x[0-9a-fA-F]{2}|u[0-9a-fA-F]{4}|U000[0-9a-fA-F]{5}|.)")
+MAX_DEPTH = 20  # 巢狀鍵值最多幾層
 _ESCAPES = {'"': '"', "\\": "\\", "/": "/", "n": "\n", "t": "\t"}
 
 
@@ -228,6 +229,8 @@ def parse_design(text: str) -> dict:
             parent, key = empty[0], empty[1]
             parent[key] = {}
             stack.append((indent, parent[key]))
+            if len(stack) > MAX_DEPTH:
+                _fail(number, f"縮排超過 {MAX_DEPTH} 層")
         else:
             check_colour()
             while len(stack) > 1 and indent < stack[-1][0]:
@@ -282,6 +285,7 @@ class Colour(NamedTuple):
 
 
 DERIVED, BUILT_IN = "推算", "內建"
+MAX_REFERENCES = 100  # 參照最多接幾層
 MODES = {"light": "淺色", "dark": "深色"}
 METADATA = ("version", "name", "description")
 SECTIONS = ("colors", "typography", "rounded", "spacing", "components")
@@ -385,9 +389,9 @@ PALETTE = {  # 變數: (colors 的名稱, 都沒有時的算法；None 是內建
     "surface": (("surface-container", "surface"), lambda c: c["bg"]),
     "page-fg": (("on-background", "on-surface"), lambda c: _ink(c["bg"])),
     "surface-fg": (("on-surface", "on-background"), lambda c: _ink(c["surface"])),
-    "page-muted": (("on-surface-variant",), lambda c: _mix(c["page-fg"], c["bg"], .65)),
-    "surface-muted": (("on-surface-variant",), lambda c: _mix(c["surface-fg"], c["surface"], .65)),
-    "line": (("outline",), lambda c: _mix(c["surface-fg"], c["surface"], .2)),
+    "page-muted": (("on-surface-variant",), lambda c: _mix(c["page-fg"], c["bg"], 65)),
+    "surface-muted": (("on-surface-variant",), lambda c: _mix(c["surface-fg"], c["surface"], 65)),
+    "line": (("outline",), lambda c: _mix(c["surface-fg"], c["surface"], 20)),
     "accent": (("primary",), None),
     "accent-fg": (("on-primary",), lambda c: _ink(c["accent"])),
     "danger": (("error",), None),
@@ -576,10 +580,10 @@ def _ink(background: Colour) -> Colour:
     return Colour("#ffffff" if _is_dark(background.value) else "#000000", DERIVED)
 
 
-def _mix(front: Colour, back: Colour, share: float) -> Colour:
-    """front 占 share，其餘是 back；sRGB 各通道線性內插。"""
+def _mix(front: Colour, back: Colour, percent: int) -> Colour:
+    """front 占 percent%，其餘是 back；sRGB 各通道線性內插，用整數算，剛好一半時進位。"""
     pairs = zip(_rgb(front.value), _rgb(back.value))
-    return Colour(_hex(f * share + b * (1 - share) for f, b in pairs), DERIVED)
+    return Colour(_hex((f * percent + b * (100 - percent) + 50) // 100 for f, b in pairs), DERIVED)
 
 
 def _font_stack(text: str) -> str:
@@ -625,6 +629,8 @@ class _Resolver:
     def __init__(self, tokens: dict):
         self.tokens = tokens
         self.used = set()
+        self.following = []  # 正在追的參照：(點路徑, 模式)
+        self.followed = {}  # 追過的參照: 結果
         self.warnings = []
         self.sources = {}  # 頁面用途: {模式: 來源}；和模式無關的，模式是 None
         self.shape = {}  # 和模式無關的變數
@@ -639,39 +645,59 @@ class _Resolver:
             node = node.get(part) if isinstance(node, dict) else None
         return node
 
-    def locate(self, path: str, mode: str | None) -> tuple:
-        """colors.x 先找目前模式的那一組；寫明 colors.dark.x 時，後續的參照也用深色。"""
-        section, _, rest = path.partition(".")
-        if section == "colors":
-            group = rest.partition(".")[0]
-            if group in MODES and isinstance(self.at(f"colors.{group}"), dict):
-                return path, group
-            if mode and self.at(f"colors.{mode}.{rest}") is not None:
-                return f"colors.{mode}.{rest}", mode
-        return path, mode
-
     def read(self, path: str, mode: str | None = None) -> tuple | None:
         """(值, 值所在的點路徑)，參照一路追到底；沒寫時是 None。"""
-        trail = []
-        while True:
-            place = self.locate(path, mode)
-            if place in trail:
-                chain = " → ".join(name for name, _ in trail[trail.index(place):] + [place])
-                raise DesignError(f"{trail[0][0]}：參照形成循環（{chain}）")
-            trail.append(place)
-            value = self.at(place[0])
-            if value is None:
-                if len(trail) == 1:
-                    return None
-                where = f"（{MODES[mode]}模式）" if mode else ""
-                raise DesignError(f"{trail[-2][0]}：找不到參照 {{{path}}}{where}")
-            if isinstance(value, dict):
-                return value, place[0]
-            self.used.add(place[0])
-            match = _REFERENCE_RE.fullmatch(value.strip())
-            if not match:
-                return value, place[0]
-            path, mode = match[1], place[1]
+        found = self.walk(path, mode)
+        if not found:
+            return None
+        if not isinstance(found[0], dict):
+            self.used.add(found[1])
+        return found[:2]
+
+    def walk(self, path: str, mode: str | None) -> tuple | None:
+        """(值, 點路徑, 模式)。中途遇到參照就換到它指的地方再往下走。
+
+        colors.x 先找目前模式的那一組；寫明 colors.dark.x 時，後續的參照也用深色。
+        """
+        section, _, rest = path.partition(".")
+        if section == "colors" and rest:
+            group = rest.partition(".")[0]
+            if group in MODES and isinstance(self.at(f"colors.{group}"), dict):
+                mode = group
+            elif mode and isinstance(self.at(f"colors.{mode}"), dict):
+                found = self.walk(f"colors.{mode}.{rest}", mode)
+                if found:
+                    return found
+        node, place = self.tokens, ""
+        for part in path.split("."):
+            node = node.get(part) if isinstance(node, dict) else None
+            if node is None:
+                return None
+            place = f"{place}.{part}" if place else part
+            reference = isinstance(node, str) and _REFERENCE_RE.fullmatch(node.strip())
+            if reference:
+                node, place, mode = self.follow(place, reference[1], mode)
+        return node, place, mode
+
+    def follow(self, place: str, target: str, mode: str | None) -> tuple:
+        """place 寫的是參照 target；回傳它最後指到的（值, 點路徑, 模式）。"""
+        key = (place, mode)
+        if key in self.followed:
+            return self.followed[key]
+        if key in self.following:
+            chain = " → ".join(name for name, _ in self.following[self.following.index(key):] + [key])
+            raise DesignError(f"{self.following[0][0]}：參照形成循環（{chain}）")
+        if len(self.following) == MAX_REFERENCES:
+            raise DesignError(f"{self.following[0][0]}：參照超過 {MAX_REFERENCES} 層")
+        self.used.add(place)
+        self.following.append(key)
+        found = self.walk(target, mode)
+        if not found:
+            where = f"（{MODES[mode]}模式）" if mode else ""
+            raise DesignError(f"{place}：找不到參照 {{{target}}}{where}")
+        self.following.pop()
+        self.followed[key] = found
+        return found
 
     def scalar(self, path: str, mode: str | None = None) -> tuple | None:
         found = self.read(path, mode)
@@ -790,7 +816,7 @@ class _Resolver:
             if _NUMBER_RE.fullmatch(value.strip()):
                 height = float(value)
             elif _LENGTH_RE.fullmatch(value.strip()):
-                height = self.length(value, path) / self.sizes[prefix]
+                height = round(self.length(value, path) / self.sizes[prefix], 4)  # 除法的誤差不算超出範圍
             else:
                 raise DesignError(f"{path}：看不懂行高{_quote_value(value)}，請寫倍數，例如 1.6")
             return f"{self.clamp(height, spec.height_range, label, value, path):.4g}"
@@ -856,10 +882,11 @@ class _Resolver:
 
         for (name, prop), (var, default) in COMPONENT_COLOURS.items():
             colours[var] = self.colour(f"components.{name}.{prop}", mode) or colours[default]
-        if (colours["card-fg"], colours["card-bg"]) == (colours["surface-fg"], colours["surface"]):
+        if all(colours[own].value == colours[page].value
+               for own, page in (("card-fg", "surface-fg"), ("card-bg", "surface"))):
             colours["card-muted"] = colours["surface-muted"]
         else:
-            colours["card-muted"] = _mix(colours["card-fg"], colours["card-bg"], .65)
+            colours["card-muted"] = _mix(colours["card-fg"], colours["card-bg"], 65)
         styled = any(colour.source != BUILT_IN for colour in colours.values())
         for var, (follows, default) in HEADER_CONTROLS.items():
             colours[var] = colours[follows if styled else default]

@@ -764,3 +764,50 @@ def test_sources():
     assert ("頁面的底色（淺色）", "colors.light.background") in both
     assert ("頁面的底色（深色）", "內建") in both
     assert len(both) == len({label for label, _ in both})
+
+
+def test_line_height_exactly_on_a_limit_has_no_warning():
+    design = resolve_design(nest("components.button.typography", {"fontSize": "17px", "lineHeight": "18.7px"}))
+    assert design.warnings == [] and css_vars(design, "light")["btn-lh"] == "1.1"
+
+
+def test_mixing_rounds_exact_halves_up():
+    found = light({"colors": {"background": "#60f0ac", "on-background": "#06711c"}})
+    assert found["page-muted"] == "#269d4e"
+
+
+def nested(levels):
+    return doc("".join(f"{'  ' * i}k{i}:\n" for i in range(levels - 1)) + "  " * (levels - 1) + "k: 1\n")
+
+
+def test_nesting_is_limited():
+    assert parse_design(nested(20))
+    for levels in (21, 1200):
+        message = error(nested(levels))
+        assert "第 22 行" in message and "20 層" in message
+
+
+def test_references_through_an_alias():
+    tokens = {"typography": {"h1": {"fontSize": "22px"}, "title": "{typography.h1}"},
+              "components": {"button": {"typography": {"fontSize": "{typography.title.fontSize}"}}}}
+    design = resolve_design(tokens)
+    assert css_vars(design, "light")["btn-size"] == "1.375rem" and design.unused == []
+
+
+@pytest.mark.parametrize("title", ["{typography.title.fontSize}", "{typography.h1.x}"])
+def test_circular_references_through_an_alias(title):
+    message = design_error({"typography": {"title": title, "h1": "{typography.title}"}})
+    assert "循環" in message and "typography.title" in message
+
+
+def test_long_reference_chains_do_not_exhaust_the_stack():
+    chain = {f"c{i}": f"{{colors.c{i + 1}}}" for i in range(2000)}
+    ok = {**chain, "primary": "{colors.c1990}", "c2000": "#123456"}
+    assert light({"colors": ok})["accent"] == "#123456"
+    assert "colors.primary" in design_error({"colors": {**ok, "primary": "{colors.c0}"}})
+
+
+def test_same_card_colour_keeps_the_secondary_text():
+    colors = {"surface": "#ffffff", "on-surface": "#000000", "on-surface-variant": "#333333"}
+    for card in ({"backgroundColor": "#fff"}, {"textColor": "black"}):
+        assert light({"colors": colors, "components": {"card": card}})["card-muted"] == "#333333"
