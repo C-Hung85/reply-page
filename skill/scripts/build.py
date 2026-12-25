@@ -43,7 +43,7 @@ class BuildResult:
     snapshot_dir: Path
     warnings: list[str]
     html_bytes: int
-    delivery: str  # "any"：Artifact 或本機檔案；"local"：只能用本機檔案
+    delivery: str  # "any"：線上或本機檔案；"local"：只能用本機檔案
     design_lines: list[str]  # 要印出的外觀說明
 
 
@@ -263,7 +263,7 @@ def build_page(page_dir: Path, items_path: Path | None = None, out: Path | None 
         raise BuildError([f"頁面大小 {len(html) / MiB:.1f} MiB 超過 {HARD_LIMIT / MiB:g} MiB 上限；請分頁"])
     delivery = "local" if len(html) > ARTIFACT_LIMIT else "any"
     if delivery == "local":
-        warning = f"頁面超過 {ARTIFACT_LIMIT / MiB:g} MiB，只能用本機檔案，不可發布成 Artifact"
+        warning = f"頁面超過 {ARTIFACT_LIMIT / MiB:g} MiB，只能用本機檔案，不可發布到線上"
         largest = sorted(sizes, key=lambda x: x[0], reverse=True)[:3]
         if largest:
             warning += "；最大的圖：" + "、".join(f"{iid} {src}（{n / MiB:.1f} MiB）" for n, iid, src in largest)
@@ -271,7 +271,7 @@ def build_page(page_dir: Path, items_path: Path | None = None, out: Path | None 
     else:
         https_ids = [i["id"] for i in data["items"] if any(is_https(img.get("src", "")) for img in i.get("images", []))]
         if https_ids:
-            warnings.append(f"{', '.join(https_ids)}：images 的 https:// 外部圖片發布成 Artifact 時不會顯示，請改用本機檔案")
+            warnings.append(f"{', '.join(https_ids)}：images 的 https:// 外部圖片發布到線上時可能不會顯示，請改用本機檔案")
 
     targets = [(out, html)]
     if not snap_exists and not preview:
@@ -324,7 +324,7 @@ def main(argv=None) -> int:
             print(f"錯誤：{line}", file=sys.stderr)
         return 1
     print(r.html_path)
-    how = "Artifact 或本機檔案" if r.delivery == "any" else "只能用本機檔案"
+    how = "線上或本機檔案" if r.delivery == "any" else "只能用本機檔案"
     print(f"大小：{r.html_bytes / MiB:.1f} MiB；"
           + ("預覽頁，不可交給填寫者" if a.preview else f"交付方式：{how}"))
     for line in r.design_lines:

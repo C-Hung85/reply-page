@@ -86,6 +86,8 @@ def group_db_docs(docs: list[dict], page: str, round_: int, item_ids=None,
     """把文件依填寫者分組，轉成回覆檔形狀。文件的 notice 欄位一律忽略。"""
     skip = skipped if skipped is not None else []
     people: dict[str, dict] = {}
+    # 自架後端的匯出每一行都標 source；混合或沒標的一律當成 Artifact
+    source = "server" if docs and all(d.get("source") == "server" for d in docs) else "artifact"
     for doc in docs:
         did, data = doc.get("id"), doc.get("data")
         if not isinstance(did, str) or not isinstance(data, dict):
@@ -112,7 +114,7 @@ def group_db_docs(docs: list[dict], page: str, round_: int, item_ids=None,
             p["at"] = at
             p["by"] = by
     return [{"format": FORMAT, "page": page, "round": round_, "by": p["by"],
-             "respondent_id": p["rid"], "source": "artifact", "replies": p["replies"]}
+             "respondent_id": p["rid"], "source": source, "replies": p["replies"]}
             for p in people.values()]
 
 

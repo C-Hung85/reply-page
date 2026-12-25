@@ -241,14 +241,14 @@ summary { cursor: pointer; min-height: 32px; padding: 4px 0; }
     storageUnexported: "存在：只存在這台電腦，尚未匯出",
     storageExported: function (t) { return "存在：只存在這台電腦，已匯出（" + t + "）"; },
     noStorage: "這台電腦無法暫存，關掉頁面就會遺失，請隨時匯出或複製",
-    noStorageCloud: "這台電腦無法備份；回覆只存在 Claude 雲端",
-    storageCloud: "存在：Claude 雲端",
+    noStorageCloud: "這台電腦無法備份；回覆只存在雲端",
+    storageCloud: "存在：雲端",
     unsynced: "未同步",
     othersReplied: function (n) { return "另有 " + n + " 人已回覆"; },
-    cloudSlow: "還沒連上 Claude 雲端，先存在這台電腦；連上後會自動同步",
-    cloudFail: "連不上 Claude 雲端，目前只存在這台電腦，請隨時匯出或複製",
-    cloudErr: "讀取 Claude 雲端時出錯，目前先以這台電腦上的回覆為準",
-    accountSwitched: "這台電腦上原本暫存的是另一個帳號的回覆，已從這台電腦清除；以下以目前帳號存在 Claude 雲端的回覆為準。上方的姓名是這台電腦記住的，請確認是不是你的",
+    cloudSlow: "還沒連上雲端，先存在這台電腦；連上後會自動同步",
+    cloudFail: "連不上雲端，目前只存在這台電腦，請隨時匯出或複製",
+    cloudErr: "讀取雲端時出錯，目前先以這台電腦上的回覆為準",
+    accountSwitched: "這台電腦上原本暫存的是另一個帳號的回覆，已從這台電腦清除；以下以目前帳號存在雲端的回覆為準。上方的姓名是這台電腦記住的，請確認是不是你的",
     exportBtn: "下載回覆檔", copyBtn: "複製全文", showBtn: "顯示全文", hideBtn: "收起全文",
     importLabel: "匯入先前的回覆檔",
     copied: "已複製", copyFailed: "無法自動複製，請從「顯示全文」手動複製",
@@ -1486,7 +1486,7 @@ summary { cursor: pointer; min-height: 32px; padding: 4px 0; }
       subscribe: function () { /* 瀏覽器暫存沒有外部變動來源 */ }
     };
   }
-  // ---- 雲端儲存（Claude Artifact 資料庫）----
+  // ---- 雲端儲存（window.claude.use 提供的資料庫；Claude Artifact 內建，其他託管平台由 adapter 提供）----
   // collection r<輪次>；每人每項一份文件，文件 id = <項目 id>~<填寫者代號>
   var CLOUD_WAIT = 10000;
   function sha16(str) {

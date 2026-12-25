@@ -462,3 +462,34 @@ def test_readback_accepts_layout_choice(tmp_page, tmp_path):
     reply["replies"]["a-1"]["choice"] = "layout"
     assert _run(tmp_page, _write(tmp_path, reply)) == 0
     assert json.loads(_files(tmp_page)[0].read_text(encoding="utf-8"))["replies"]["a-1"]["choice"] == "layout"
+
+
+def _db_line(iid, code, **top):
+    data = {"choice": "approve", "note": "", "answers": {}, "hash": "a1b2c3d4e5f60718",
+            "at": "2026-12-21T09:58:00Z", "bulk": False, "by": "王老師", "respondent_id": code}
+    return json.dumps({"id": f"{iid}~{code}", "data": data, **top}, ensure_ascii=False)
+
+
+def _sources(page, tmp_path, *lines):
+    build_page(page)
+    export = tmp_path / "r1.jsonl"
+    export.write_text("\n".join(lines) + "\n", encoding="utf-8")
+    assert _run(page, export, extra=("--round", "1")) == 0
+    return [(json.loads(f.read_text(encoding="utf-8"))["source"], f.name.split("-")[2]) for f in _files(page)]
+
+
+ME = "b7e1c0a4f2d94e3a"
+
+
+def test_server_export_is_labelled_server(tmp_page, tmp_path):
+    lines = [_db_line(i, ME, source="server") for i in ("a-1", "s-1")]
+    assert _sources(tmp_page, tmp_path, *lines) == [("server", "server")]
+
+
+def test_mixed_sources_stay_artifact(tmp_page, tmp_path):
+    lines = [_db_line("a-1", ME, source="server"), _db_line("s-1", ME)]
+    assert _sources(tmp_page, tmp_path, *lines) == [("artifact", "artifact")]
+
+
+def test_unknown_source_is_not_trusted(tmp_page, tmp_path):
+    assert _sources(tmp_page, tmp_path, _db_line("a-1", ME, source="x")) == [("artifact", "artifact")]
