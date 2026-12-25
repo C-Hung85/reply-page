@@ -12,7 +12,9 @@ skill/               安裝內容
   scripts/           build.py、readback.py、merge.py、fingerprint.py、source.py（修改檔核對與套用，需要 git）
                      與共用模組（只用標準函式庫）；shoot.py（截圖，需要 Playwright 與 Edge 或 Chrome）
   examples/          items.example.json、示意截圖與說明
+presets/             三份現成的 DESIGN.md，不會跟著 skill 安裝
 tools/install.py     安裝到 ~/.claude/skills/reply-page
+tools/preset_shots.py 重拍 docs/screenshots/ 的外觀對照圖
 tests/               pytest；頁面測試用 Playwright 開已安裝的 Edge
 docs/                設計規格、實作計畫、截圖
 ```
@@ -44,6 +46,25 @@ uv run --no-project python -I tools/install.py --dest DIR # 安裝到別處
 
 兩處都沒有時，`build.py` 用內建外觀；由 agent 製作頁面時，agent 會替那一頁設計一份，要內建外觀就直接告訴它。`skill/` 裡不附 `DESIGN.md`，誤放了也不會被安裝。
 
-## 截圖
+### 現成的設計
 
-`docs/screenshots/`：範例頁面的手機（375×812）與桌面截圖。
+`presets/` 有三份可以直接用的 `DESIGN.md`。它們**預設不啟用，也不會跟著 skill 安裝**；要用哪一份，就把它複製到上表的其中一個位置，例如設成個人預設：
+
+```bash
+cp presets/mist/DESIGN.md ~/.claude/skills/reply-page/DESIGN.md
+```
+
+刪掉那一份就恢復原狀。下面四種外觀用的是同一份範例題目（`skill/examples/`），只差 `DESIGN.md`：
+
+| 外觀 | 電腦 | 手機 |
+|---|---|---|
+| **內建外觀**<br>沒有 `DESIGN.md`<br>跟著系統切換深淺 | <img src="docs/screenshots/plain-desktop.webp" width="420" alt="內建外觀，電腦寬度"> | <img src="docs/screenshots/plain-phone.webp" width="150" alt="內建外觀，手機寬度，淺色"> <img src="docs/screenshots/plain-dark-phone.webp" width="150" alt="內建外觀，手機寬度，深色"> |
+| **晨霧** `mist`<br>沒有框線、柔和陰影<br>跟著系統切換深淺 | <img src="docs/screenshots/mist-desktop.webp" width="420" alt="晨霧，電腦寬度"> | <img src="docs/screenshots/mist-phone.webp" width="150" alt="晨霧，手機寬度，淺色"> <img src="docs/screenshots/mist-dark-phone.webp" width="150" alt="晨霧，手機寬度，深色"> |
+| **植物標本館** `herbarium`<br>米白底、直角細線、苔綠<br>固定淺色 | <img src="docs/screenshots/herbarium-desktop.webp" width="420" alt="植物標本館，電腦寬度"> | <img src="docs/screenshots/herbarium-phone.webp" width="150" alt="植物標本館，手機寬度"> |
+| **夜航儀表** `night-flight`<br>深藍黑底、膠囊按鈕、琥珀色<br>固定深色 | <img src="docs/screenshots/night-flight-desktop.webp" width="420" alt="夜航儀表，電腦寬度"> | <img src="docs/screenshots/night-flight-phone.webp" width="150" alt="夜航儀表，手機寬度"> |
+
+改了模板或設計之後，重拍對照圖：
+
+```bash
+uv run --with pillow python tools/preset_shots.py
+```
