@@ -520,9 +520,14 @@ summary { cursor: pointer; min-height: 32px; padding: 4px 0; }
       var r = replyOf(it.id);
       var cur = r && !isStale(it.id) ? r.choice : "";
       // 有截圖的卡片選了之後不收合，其他版本還要看得到
-      // 要改版面是請對方寫下哪裡不好用，卡片同樣不收合
-      if (hasShots(it) || val === "layout") cards[it.id].setAttribute("data-expanded", "1");
+      // 共用選項常要接著寫備註：卡片維持原樣，備註欄才不會移位、讓人寫到別題；已收合的也不展開
+      var card = cards[it.id], common = COMMON.indexOf(val) >= 0;
+      var collapsed = card.getAttribute("data-state") === "answered" && !card.hasAttribute("data-expanded");
+      if (hasShots(it) || val === "layout" || (common && !collapsed)) card.setAttribute("data-expanded", "1");
+      var top = b.getBoundingClientRect().top;
       RP.setReply(it.id, { choice: cur === val ? "" : val });
+      // 收合按鈕出現或消失會推動下方內容，捲回來讓按下的按鈕留在原位
+      if (common) window.scrollBy(0, b.getBoundingClientRect().top - top);
       // 只在使用者自己選上時移動焦點；手機會因此開啟鍵盤
       if (val === "layout" && cur !== val) cards[it.id].querySelector('[data-field="note"]').focus();
     });

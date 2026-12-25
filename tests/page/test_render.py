@@ -423,3 +423,48 @@ def test_layout_no_horizontal_scroll_at_320(browser_page, page_html):
     _parts(p, "a-1")[1].click()
     assert p.evaluate("document.documentElement.scrollWidth <= window.innerWidth")
     assert p.locator('#rp-filters button[data-filter="layout"]').is_visible()
+
+
+WRITING = ["verify", "unclear", "layout", "discuss"]  # 選了之後常要接著寫備註
+
+
+def _click_choice(p, card, choice):
+    """按下選項；回傳原本備註欄中央的位置，現在是哪個元素（id）。"""
+    box = card.locator('textarea[data-field="note"]').bounding_box()
+    card.locator(f'.choices button[data-choice="{choice}"]').click()
+    return p.evaluate("([x, y]) => document.elementFromPoint(x, y).id",
+                      [box["x"] + box["width"] / 2, box["y"] + box["height"] / 2])
+
+
+def _open_card(p, page_html, iid, width, anchor="none"):
+    """打開頁面，把選項捲到畫面中間；anchor="none" 關掉瀏覽器的自動補償。"""
+    p.set_viewport_size({"width": width, "height": 740})
+    p.goto(page_html)
+    p.add_style_tag(content="* { overflow-anchor: %s !important; }" % anchor)
+    card = p.locator(f'[data-id="{iid}"]')
+    card.locator(".choices").evaluate("e => e.scrollIntoView({block: 'center'})")
+    return card
+
+
+@pytest.mark.parametrize("width", [375, 1280])
+@pytest.mark.parametrize("iid", ["a-1", "c-1", "s-1"])
+@pytest.mark.parametrize("anchor", ["none", "auto"])
+def test_note_stays_in_place_after_writing_choices(browser_page, page_html, iid, width, anchor):
+    p = browser_page
+    card = _open_card(p, page_html, iid, width, anchor)
+    for choice in WRITING:
+        before = card.locator(".choices").bounding_box()["y"]
+        assert _click_choice(p, card, choice) == f"note-{iid}", choice
+        p.wait_for_timeout(50)
+        assert abs(card.locator(".choices").bounding_box()["y"] - before) <= 2, choice
+        assert card.get_attribute("data-state") == "answered"
+        assert card.locator(".rp-detail").is_visible(), choice
+
+
+def test_collapsed_card_does_not_jump_open(browser_page, page_html):
+    p = browser_page
+    card = _open_card(p, page_html, "a-1", 375)
+    card.locator('.choices button[data-choice="approve"]').click()
+    assert not card.locator(".rp-detail").is_visible()
+    assert _click_choice(p, card, "discuss") == "note-a-1"
+    assert not card.locator(".rp-detail").is_visible()
