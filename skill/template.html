@@ -75,7 +75,7 @@ button {
 }
 #rp-who button { color: var(--who-btn-fg); }
 .warn { background: var(--notice-bg); color: var(--notice-fg); border: var(--notice-border); padding: 8px 10px; border-radius: var(--notice-radius); margin: 8px 0; }
-.warn[hidden], .bar[hidden] { display: none; }
+.warn[hidden], .bar[hidden], #rp-send[hidden] { display: none; }
 .rp-sync { background: var(--notice-bg); color: var(--notice-fg); border: var(--notice-border); border-radius: var(--sync-radius); padding: 0 6px; }
 .rp-sync[hidden], .rp-others[hidden] { display: none; }
 .rp-others { color: var(--card-muted); font-size: .9rem; margin: 4px 0; }
@@ -210,6 +210,7 @@ summary { cursor: pointer; min-height: 32px; padding: 4px 0; }
   <p id="rp-cloud-note" class="warn" role="status" hidden></p>
   <p id="rp-account-note" class="warn" role="status" hidden></p>
   <div id="rp-tools" class="bar">
+    <button id="rp-send" type="button" hidden></button>
     <button id="rp-export" type="button"></button>
     <button id="rp-copy" type="button"></button>
     <button id="rp-show" type="button"></button>
@@ -250,6 +251,10 @@ summary { cursor: pointer; min-height: 32px; padding: 4px 0; }
     cloudErr: "讀取雲端時出錯，目前先以這台電腦上的回覆為準",
     accountSwitched: "這台電腦上原本暫存的是另一個帳號的回覆，已從這台電腦清除；以下以目前帳號存在雲端的回覆為準。上方的姓名是這台電腦記住的，請確認是不是你的",
     exportBtn: "下載回覆檔", copyBtn: "複製全文", showBtn: "顯示全文", hideBtn: "收起全文",
+    sendBtn: "送出給 agent", sending: "正在送出…",
+    sendMore: function (n) { return "還有 " + n + " 項沒填，再按一次就送出"; },
+    sent: function (t) { return "已送出（" + t + "），可以關閉頁面"; },
+    sendFail: "送不出去，回覆還在這台電腦；請改用下載或複製",
     importLabel: "匯入先前的回覆檔",
     copied: "已複製", copyFailed: "無法自動複製，請從「顯示全文」手動複製",
     needName: "請先在上方輸入姓名，再下載、複製或顯示全文（多人回覆時才分得出是誰）",
@@ -1823,6 +1828,54 @@ summary { cursor: pointer; min-height: 32px; padding: 4px 0; }
     });
   }
 
+  // 選用的一次性接收：agent 開著接收程式（scripts/receive.py）時，頁面旁會有 .receiver/receiver.js。
+  // 沒有這個檔就不顯示按鈕。瀏覽器不能從 file: 頁面讀取檔案內容，但可以用 script 載入。
+  function initReceiver() {
+    var btn = document.getElementById("rp-send");
+    var target = null, usedToken = "", loading = false, busy = false, confirmed = "";
+    btn.textContent = STR.sendBtn;
+    function usable(x) {
+      return !!x && x.page === data.page.id && x.round === data.page.round && x.token !== usedToken &&
+        typeof x.token === "string" && !!x.token && Number.isInteger(x.port) && x.port > 0 && x.port < 65536;
+    }
+    function look() {
+      if (loading || busy) return;
+      loading = true;
+      window.RP_RECEIVER = null;
+      var s = el("script", { src: ".receiver/receiver.js?" + Date.now(), "data-receiver": "" });
+      s.onload = s.onerror = function () {
+        loading = false;
+        target = usable(window.RP_RECEIVER) ? window.RP_RECEIVER : null;
+        if (!busy) btn.hidden = !target;
+        s.remove();
+      };
+      document.head.appendChild(s);
+    }
+    btn.addEventListener("click", function () {
+      if (busy || !target || needName()) return;
+      var before = JSON.stringify(buildExport().replies);
+      var open = items.filter(function (it) { return stateOf(it.id) !== "answered"; }).length;
+      if (open && confirmed !== before) { confirmed = before; toolMsg(STR.sendMore(open)); return; }
+      var to = target;
+      busy = btn.disabled = true;
+      toolMsg(STR.sending);
+      fetch("http://127.0.0.1:" + to.port + "/reply", {
+        method: "POST", headers: { "content-type": "application/json", "x-reply-token": to.token },
+        body: exportText(), signal: window.AbortSignal && AbortSignal.timeout ? AbortSignal.timeout(15000) : undefined
+      }).then(function (res) {
+        if (res.status !== 200) throw new Error("HTTP " + res.status);
+        usedToken = to.token;
+        target = null;
+        btn.hidden = true;
+        // 送出途中又改過的內容沒有送到，維持「尚未匯出」
+        if (JSON.stringify(buildExport().replies) === before) markExported();
+        toolMsg(STR.sent(new Date().toLocaleString()));
+      }).catch(function () { toolMsg(STR.sendFail); }).then(function () { busy = btn.disabled = false; });
+    });
+    window.addEventListener("focus", look);
+    look();
+  }
+
   // ===== 12. 啟動 =====
   RP.page = data.page;
   renderHeader();
@@ -1917,6 +1970,7 @@ summary { cursor: pointer; min-height: 32px; padding: 4px 0; }
   }
   if (PREVIEW) return;  // 以下是雲端同步、切到背景時存檔、離開前提醒，預覽都不需要
   if (window.claude && typeof window.claude.use === "function") startCloud();
+  if (location.protocol === "file:") initReceiver();
   // 只重送使用者在頁面上修改、雲端還沒確認的回覆（快取採用或匯入的資料不在此列）
   window.addEventListener("online", function () {
     if (!remote) return;
