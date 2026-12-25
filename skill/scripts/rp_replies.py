@@ -68,7 +68,7 @@ def db_lines(raw: bytes) -> list[dict]:
     except UnicodeDecodeError as e:
         raise ReplyError(f"不是 UTF-8 文字：{e}")
     out = []
-    for n, line in enumerate(text.splitlines(), 1):
+    for n, line in enumerate(text.split("\n"), 1):  # 不用 splitlines：備註可能含 U+2028 等字元
         if not line.strip():
             continue
         try:
@@ -86,6 +86,11 @@ def group_db_docs(docs: list[dict], page: str, round_: int, item_ids=None,
     """把文件依填寫者分組，轉成回覆檔形狀。文件的 notice 欄位一律忽略。"""
     skip = skipped if skipped is not None else []
     people: dict[str, dict] = {}
+    # 自架後端的匯出每一行都標 source；混合或沒標的一律當成 Artifact
+    source = "server" if docs and all(d.get("source") == "server" for d in docs) else "artifact"
+    typed = {d["data"].get("respondent_id") for d in docs if isinstance(d.get("data"), dict)
+             and isinstance(d["data"].get("by"), str) and d["data"]["by"].strip()
+             and isinstance(d["data"].get("respondent_id"), str)}
     for doc in docs:
         did, data = doc.get("id"), doc.get("data")
         if not isinstance(did, str) or not isinstance(data, dict):
@@ -100,6 +105,9 @@ def group_db_docs(docs: list[dict], page: str, round_: int, item_ids=None,
             continue
         by = data.get("by") if isinstance(data.get("by"), str) else ""
         rid = data.get("respondent_id") if isinstance(data.get("respondent_id"), str) else ""
+        # 這一輪從沒輸入過姓名的人，用託管平台提供的帳號全名
+        if not by.strip() and rid and rid not in typed and isinstance(data.get("account_name"), str):
+            by = data["account_name"]
         # 同一代號、不同姓名（例如姓名模式下改名）分開，交給 merge 標示「可能是同一人改名」
         key = ("id:" + rid + "\0name:" + normalize_name(by)) if rid else ("name:" + normalize_name(by))
         p = people.setdefault(key, {"by": by, "rid": rid, "at": "", "replies": {}})
@@ -112,7 +120,7 @@ def group_db_docs(docs: list[dict], page: str, round_: int, item_ids=None,
             p["at"] = at
             p["by"] = by
     return [{"format": FORMAT, "page": page, "round": round_, "by": p["by"],
-             "respondent_id": p["rid"], "source": "artifact", "replies": p["replies"]}
+             "respondent_id": p["rid"], "source": source, "replies": p["replies"]}
             for p in people.values()]
 
 

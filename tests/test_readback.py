@@ -462,3 +462,65 @@ def test_readback_accepts_layout_choice(tmp_page, tmp_path):
     reply["replies"]["a-1"]["choice"] = "layout"
     assert _run(tmp_page, _write(tmp_path, reply)) == 0
     assert json.loads(_files(tmp_page)[0].read_text(encoding="utf-8"))["replies"]["a-1"]["choice"] == "layout"
+
+
+def _db_line(iid, code, **top):
+    data = {"choice": "approve", "note": "", "answers": {}, "hash": "a1b2c3d4e5f60718",
+            "at": "2026-12-21T09:58:00Z", "bulk": False, "by": "王老師", "respondent_id": code}
+    return json.dumps({"id": f"{iid}~{code}", "data": data, **top}, ensure_ascii=False)
+
+
+def _sources(page, tmp_path, *lines):
+    build_page(page)
+    export = tmp_path / "r1.jsonl"
+    export.write_text("\n".join(lines) + "\n", encoding="utf-8")
+    assert _run(page, export, extra=("--round", "1")) == 0
+    return [(json.loads(f.read_text(encoding="utf-8"))["source"], f.name.split("-")[2]) for f in _files(page)]
+
+
+ME = "b7e1c0a4f2d94e3a"
+
+
+def test_server_export_is_labelled_server(tmp_page, tmp_path):
+    lines = [_db_line(i, ME, source="server") for i in ("a-1", "s-1")]
+    assert _sources(tmp_page, tmp_path, *lines) == [("server", "server")]
+
+
+def test_mixed_sources_stay_artifact(tmp_page, tmp_path):
+    lines = [_db_line("a-1", ME, source="server"), _db_line("s-1", ME)]
+    assert _sources(tmp_page, tmp_path, *lines) == [("artifact", "artifact")]
+
+
+def test_unknown_source_is_not_trusted(tmp_page, tmp_path):
+    assert _sources(tmp_page, tmp_path, _db_line("a-1", ME, source="x")) == [("artifact", "artifact")]
+
+
+@pytest.mark.parametrize("char", ["\u2028", "\u2029", "\u0085", "\x0b"])
+def test_unusual_line_breaks_in_notes_do_not_split_rows(tmp_page, tmp_path, char):
+    data = json.loads(_db_line("a-1", ME))["data"]
+    row = json.dumps({"id": f"a-1~{ME}", "data": {**data, "note": f"前{char}後"}}, ensure_ascii=False)
+    build_page(tmp_page)
+    export = tmp_path / "r1.jsonl"
+    export.write_bytes((row + "\r\n" + _db_line("s-1", "0" * 16) + "\n").encode("utf-8"))
+    assert _run(tmp_page, export, extra=("--round", "1")) == 0
+    notes = [e["note"] for f in _files(tmp_page) for e in json.loads(f.read_text(encoding="utf-8"))["replies"].values()]
+    assert len(_files(tmp_page)) == 2 and any(n.startswith("前") and n.endswith("後") for n in notes)
+
+
+def _named(iid, by, account="王小明", code=ME):
+    row = json.loads(_db_line(iid, code, source="server"))
+    row["data"].update(by=by, account_name=account)
+    return json.dumps(row, ensure_ascii=False)
+
+
+@pytest.mark.parametrize("rows, names", [
+    ([("a-1", ""), ("s-1", "")], ["王小明"]),             # 沒填過姓名：用帳號的全名
+    ([("a-1", ""), ("s-1", "小明")], ["", "小明"]),       # 填過：不補，交給 merge 併成同一人
+    ([("a-1", "小明"), ("s-1", "小明")], ["小明"]),
+])
+def test_account_name_only_when_never_typed(tmp_page, tmp_path, rows, names):
+    build_page(tmp_page)
+    export = tmp_path / "r1.jsonl"
+    export.write_text("\n".join(_named(*r) for r in rows), encoding="utf-8")
+    assert _run(tmp_page, export, extra=("--round", "1")) == 0
+    assert sorted(json.loads(f.read_text(encoding="utf-8"))["by"] for f in _files(tmp_page)) == names

@@ -48,7 +48,7 @@ def install(p, **cfg):
 
 def cloud_ready(p, timeout=8000):
     p.wait_for_function(
-        "document.getElementById('rp-status').textContent.includes('Claude 雲端')", timeout=timeout)
+        "document.getElementById('rp-status').textContent.includes('存在：雲端')", timeout=timeout)
 
 
 def fake_doc(p, path):
@@ -97,7 +97,7 @@ def test_late_cloud_older_does_not_overwrite_local(browser_page, page_html):
     h = item_hashes(page_html)
     install(p, useDelay=2000, docs={"r1/a-1~u-me": doc(h, "a-1", choice="keep", at=OLD)})
     p.goto(page_html)
-    assert "Claude 雲端" not in p.locator("#rp-status").inner_text()
+    assert "存在：雲端" not in p.locator("#rp-status").inner_text()
     click(p, "a-1", "approve")  # 雲端還沒連上：只存本機
     cloud_ready(p)
     assert p.evaluate("RP.state['a-1'].choice") == "approve"
@@ -146,7 +146,7 @@ def test_cloud_unavailable_falls_back_to_local(browser_page, page_html):
     click(p, "a-1", "approve")
     p.wait_for_function("document.getElementById('rp-cloud-note').textContent.includes('連不上')")
     assert "只存在這台電腦" in p.locator("#rp-status").inner_text()
-    assert "Claude 雲端" not in p.locator("#rp-status").inner_text()
+    assert "存在：雲端" not in p.locator("#rp-status").inner_text()
     assert p.evaluate("Object.keys(window.__fake.docs).length") == 0
     p.reload()
     assert card(p, "a-1").get_attribute("data-state") == "answered"
@@ -206,7 +206,7 @@ def test_name_based_code_when_no_user(browser_page, page_html):
     p.wait_for_function("window.__fake.snapshots > 0")
     click(p, "a-1", "approve")  # 還沒有姓名：不寫雲端
     assert "未同步" in card(p, "a-1").inner_text()
-    assert "Claude 雲端" not in p.locator("#rp-status").inner_text()
+    assert "存在：雲端" not in p.locator("#rp-status").inner_text()
     assert p.evaluate("window.__fake.sets.length") == 0
     p.fill("#rp-name", "  Ａlice   Wang ")
     p.click('#rp-identity [data-action="save-name"]')
@@ -355,7 +355,7 @@ def test_snapshot_error_shows_problem_and_keeps_local(browser_page, page_html):
     p.goto(page_html)
     p.wait_for_function("document.getElementById('rp-cloud-note').textContent.trim() !== ''")
     assert p.locator("#rp-cloud-note").is_visible()
-    assert "Claude 雲端" not in p.locator("#rp-status").inner_text()
+    assert "存在：雲端" not in p.locator("#rp-status").inner_text()
     click(p, "a-1", "approve")
     assert card(p, "a-1").get_attribute("data-state") == "answered"
     p.reload()
@@ -473,7 +473,7 @@ def test_no_storage_warning_in_cloud_mode(browser_page, page_html):
     p.goto(page_html)
     cloud_ready(p)
     warn = p.locator("#rp-warn").inner_text()
-    assert "只存在 Claude 雲端" in warn
+    assert "只存在雲端" in warn
     assert "關掉頁面就會遺失" not in warn
 
 

@@ -20,7 +20,7 @@ def _kind(raw: bytes) -> str:
             return "reply"
     except (ValueError, RecursionError):
         pass
-    for line in text.splitlines():
+    for line in text.split("\n"):
         if line.strip():
             try:
                 obj = json.loads(line)

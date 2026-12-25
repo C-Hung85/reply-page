@@ -26,11 +26,43 @@ def test_skill_md_db_export_needs_round():
 
 
 ROOT = SKILL.parent.parent
-DESIGN_REFERENCE = SKILL.parent / "references" / "design.md"
+REFERENCES = SKILL.parent / "references"
+DESIGN_REFERENCE = REFERENCES / "design.md"
+SHOTS_REFERENCE = REFERENCES / "shots.md"
 
 
-def test_skill_md_covers_shots():
-    text = SKILL.read_text(encoding="utf-8")
+def test_skill_md_fits_the_smallest_preload_limit():
+    """Antigravity 預載 skill 內文的上限是 24 KB，超過就要分次讀。"""
+    assert len(SKILL.read_bytes()) < 24_000
+
+
+def test_every_reference_is_linked_and_exists():
+    linked = set(re.findall(r"\]\(references/([\w-]+\.md)\)", SKILL.read_text(encoding="utf-8")))
+    assert linked == {f.name for f in REFERENCES.glob("*.md")}
+
+
+def test_hub_guide_is_short_and_only_read_on_request():
+    assert len((REFERENCES / "hosting-hub.md").read_text(encoding="utf-8").splitlines()) <= 60
+    mentions = [line for line in SKILL.read_text(encoding="utf-8").splitlines() if re.search(r"hub", line, re.I)]
+    assert len(mentions) == 1 and "主動要求" in mentions[0]
+    for f in REFERENCES.glob("*.md"):
+        assert f.name == "hosting-hub.md" or not re.search(r"hub\b", f.read_text(encoding="utf-8").lower().replace("github", "")), f.name
+
+
+def test_antigravity_artifact_is_marked_unconfirmed():
+    """使用者在畫面上確認過之後，連同說明一起拿掉。"""
+    assert "尚未在畫面上確認" in (REFERENCES / "antigravity.md").read_text(encoding="utf-8")
+
+
+def test_antigravity_is_never_shortened():
+    for f in [SKILL, *REFERENCES.glob("*.md"), ROOT / "README.md", ROOT / "AGENTS.md"]:
+        text = f.read_text(encoding="utf-8")
+        prose = re.sub(r"`[^`\n]*`", "", re.sub(r"^```.*?^```$", "", text, flags=re.M | re.S))
+        assert not re.search(r"\bagy\b", prose, re.I), f.name
+
+
+def test_shots_reference_covers_the_flow():
+    text = SHOTS_REFERENCE.read_text(encoding="utf-8")
     for phrase in ("source.py stamp", "source.py check", "source.py apply", "shoot.py",
                    f"{source._DIFF_COMMAND} --output=", "只能用本機檔案", "-applied/",
                    "reply-page/2", "proposals/", "*.patch -text", "manifest.json"):
@@ -40,17 +72,17 @@ def test_skill_md_covers_shots():
 def test_no_private_paths_in_shipped_files():
     """出貨的文字檔不含特定機器上的使用者路徑。"""
     private = re.compile(r"[A-Za-z]:[\\/]+Users|/home/[A-Za-z0-9._-]+|/Users/[A-Za-z0-9._-]+")
-    files = [ROOT / "README.md", *(p for p in (ROOT / "skill").rglob("*")
-             if p.is_file() and p.suffix in (".md", ".py", ".json", ".html", ".patch"))]
+    files = [ROOT / "README.md", ROOT / "AGENTS.md", *(p for p in (ROOT / "skill").rglob("*")
+             if p.is_file() and p.suffix in (".md", ".py", ".json", ".html", ".patch", ".js", ".cjs", ".sql"))]
     assert DESIGN_REFERENCE in files
     hits = [f"{p.relative_to(ROOT)}: {m.group(0)}"
             for p in files for m in private.finditer(p.read_text(encoding="utf-8"))]
     assert hits == []
 
 
-def test_skill_md_diff_command_matches_source():
+def test_shots_diff_command_matches_source():
     """文件裡每一處產生修改檔的指令都和 source.py 提示的相同。"""
-    text = SKILL.read_text(encoding="utf-8")
+    text = SHOTS_REFERENCE.read_text(encoding="utf-8")
     options = source._DIFF_COMMAND.removeprefix("git diff ")
     found = re.findall(r"diff (-[^`\n]*?) --output=", text)
     assert found == [options, options]
@@ -156,7 +188,7 @@ def test_skill_md_trial_reading_comes_before_the_formal_build():
     steps = re.findall(r"^(\d+)\. \*\*(.+?)\*\*", flow, re.M)
     assert [int(number) for number, _ in steps] == list(range(1, len(steps) + 1))
     titles = [title for _, title in steps]
-    order = [titles.index(title) for title in ("出題", "外觀與預覽", "試讀", "正式建置", "發布")]
+    order = [titles.index(title) for title in ("出題", "外觀與預覽", "試讀", "正式建置", "交付")]
     assert order == sorted(order)
     preview, formal = flow.index("build.py <頁面資料夾> --preview"), flow.index("build.py <頁面資料夾> [")
     assert preview < flow.index("**試讀**") < formal
@@ -185,3 +217,39 @@ def test_documented_preview_job_uses_no_page_internals():
     shots = json.loads(job)["shots"]
     assert [shot["name"] for shot in shots] == ["1280", "375"]
     assert all(shot["path"] == "/preview.html" and shot["full_page"] and "eval" not in shot for shot in shots)
+
+
+def test_frontmatter_fits_the_skill_format():
+    head = SKILL.read_text(encoding="utf-8").split("---\n")[1]
+    fields = dict(line.split(": ", 1) for line in head.strip().splitlines())
+    assert set(fields) == {"name", "description"} and fields["name"] == "reply-page"
+    assert len(fields["description"]) <= 1024
+
+
+def test_readme_install_starts_with_a_prompt_to_paste():
+    """只讀 README 的人要能裝好：先是貼給 agent 的提示詞，再來是自己執行的完整步驟。"""
+    text = (ROOT / "README.md").read_text(encoding="utf-8")
+    headings = re.findall(r"^## (.+)$", re.sub(r"```.*?```", "", text, flags=re.S), re.M)
+    assert headings[:2] == ["為什麼做這個", "安裝"]
+    section = text.split("\n## 安裝\n", 1)[1].split("\n## ", 1)[0]
+    first = re.search(r"```text\n(.*?)```", section, re.S)
+    assert first and first.start() == section.index("```")
+    repo = "https://github.com/C-Hung85/reply-page"
+    for word in (repo, "AGENTS.md", "uv", "git"):
+        assert word in first[1], word
+    for word in (f"git clone {repo}", "cd reply-page", "docs.astral.sh/uv", "--target agents", "--force",
+                 "git pull", "$reply-page", "/reply-page"):
+        assert word in section, word
+
+
+def test_local_receiver_is_opt_in_and_only_read_when_asked():
+    skill = SKILL.read_text(encoding="utf-8")
+    [line] = [x for x in skill.split("\n") if "local-receiver.md" in x]
+    assert "使用者要求" in line and "不要主動" in line
+    guide = (REFERENCES / "local-receiver.md").read_text(encoding="utf-8")
+    assert len(guide.splitlines()) <= 60
+    for word in ("receive.py", "run_in_background", "require_escalated", "IsDaemon:false", "WaitMsBeforeAsync:500",
+                 "填好了", "不要輪詢", "readback.py", "merge.py", "TIMEOUT", "不繞過"):
+        assert word in guide, word
+    readme = (ROOT / "README.md").read_text(encoding="utf-8")
+    assert "接收程式" in readme and "預設不開" in readme

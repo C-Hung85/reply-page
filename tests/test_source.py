@@ -1198,10 +1198,10 @@ def test_documented_diff_options_override_user_config(repo, page, config, change
     assert source.apply(page, 1, repo) == ["a-1"]
 
 
-# ---- SKILL.md 的產生修改檔步驟 ----
+# ---- shots.md 的產生修改檔步驟 ----
 
 def follow_skill(repo, tmp_path, page, change) -> bytes:
-    """在 after worktree 做修改，照 SKILL.md 產生修改檔並還原；回傳修改檔內容。"""
+    """在 after worktree 做修改，照 shots.md 產生修改檔並還原；回傳修改檔內容。"""
     worktree = tmp_path / "after"
     git(repo, "worktree", "add", "-q", "--detach", str(worktree), "HEAD")
     change(worktree)

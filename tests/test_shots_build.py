@@ -84,12 +84,12 @@ def test_https_image_warns_artifact(tmp_page, monkeypatch):
             it["images"] = [{"src": "https://example.com/a.png"}]
     edit_items(tmp_page, use_https)
     r = build_page(tmp_page)
-    [warning] = [w for w in r.warnings if "發布成 Artifact 時不會顯示" in w]
+    [warning] = [w for w in r.warnings if "發布到線上時可能不會顯示" in w]
     assert warning.startswith("a-1, c-1：")
     # 只能用本機檔案的頁面不會發布，不需要這條警告
     monkeypatch.setattr(build, "ARTIFACT_LIMIT", 1000)
     r = build_page(tmp_page)
-    assert not any("發布成 Artifact 時不會顯示" in w for w in r.warnings)
+    assert not any("發布到線上時可能不會顯示" in w for w in r.warnings)
 
 
 def test_privacy_warning_for_shots(shots_page):
@@ -115,7 +115,7 @@ def test_cli_prints_size_and_delivery(shots_page):
     assert ok.returncode == 0, ok.stderr
     lines = ok.stdout.splitlines()
     assert lines[0].endswith("review.html")
-    assert re.fullmatch(r"大小：\d+\.\d MiB；交付方式：Artifact 或本機檔案", lines[1])
+    assert re.fullmatch(r"大小：\d+\.\d MiB；交付方式：線上或本機檔案", lines[1])
 
 
 @pytest.mark.parametrize("change,expected,absent", [
@@ -130,3 +130,9 @@ def test_changed_patch_message(shots_page, change, expected, absent):
     text = "\n".join(e.value.errors)
     assert expected in text and absent not in text
     assert not (shots_page / "review.html").exists()
+
+
+def test_page_text_names_no_platform():
+    template = (ROOT / "skill" / "template.html").read_text(encoding="utf-8")
+    strings = template.split("var STR = {")[1].split("\n  };")[0]
+    assert "Claude" not in strings and "雲端" in strings

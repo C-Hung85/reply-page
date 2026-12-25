@@ -1,4 +1,4 @@
-"""把 skill/ 複製到 ~/.claude/skills/reply-page（或 --dest 指定處）。只用標準函式庫。
+"""把 skill/ 複製到 ~/.claude/skills/reply-page（或 --target、--dest 指定處）。只用標準函式庫。
 
 目標已存在時先列出會被覆寫的檔案，需 --force 才覆寫；目標中多出的檔案不刪除，只列出。
 """
@@ -9,6 +9,10 @@ from pathlib import Path
 
 SRC = Path(__file__).resolve().parent.parent / "skill"
 SKIP = {"__pycache__"}
+TARGETS = {  # 相對家目錄
+    "claude": Path(".claude/skills/reply-page"),
+    "agents": Path(".agents/skills/reply-page"),  # Codex 與 Antigravity 都會讀
+}
 
 
 def skill_files(src: Path) -> list[Path]:
@@ -27,10 +31,13 @@ def skill_files(src: Path) -> list[Path]:
 def main(argv=None) -> int:
     sys.stdout.reconfigure(encoding="utf-8")
     ap = argparse.ArgumentParser(description="安裝 reply-page skill")
-    ap.add_argument("--dest", type=Path, default=Path.home() / ".claude" / "skills" / "reply-page")
+    where = ap.add_mutually_exclusive_group()
+    where.add_argument("--target", choices=TARGETS, default="claude",
+                       help="claude：~/.claude/skills（預設）；agents：~/.agents/skills，Codex 與 Antigravity 共用")
+    where.add_argument("--dest", type=Path, help="安裝到指定資料夾")
     ap.add_argument("--force", action="store_true", help="目標已存在時覆寫")
     a = ap.parse_args(argv)
-    dest = a.dest
+    dest = a.dest or Path.home() / TARGETS[a.target]
     files = skill_files(SRC)
 
     if dest.exists():
