@@ -65,7 +65,9 @@ h1 { margin: 0 0 4px; color: var(--title-fg); font-family: var(--title-font); fo
 #rp-filters { display: flex; flex-wrap: wrap; gap: 6px; margin: 8px 0; }
 button, input, textarea { font: inherit; color: inherit; }
 button {
-  min-height: 44px; padding: 6px 14px; border: var(--btn-border); border-radius: var(--btn-radius);
+  min-height: 44px; padding: 6px 14px; border: var(--btn-border);
+  /* 文字換成多行時，再大的圓角會切到文字 */
+  border-radius: min(var(--btn-radius), 36px);
   color: var(--btn-fg); background: var(--btn-bg); box-shadow: var(--btn-shadow); cursor: pointer;
   font-family: var(--btn-font); font-size: var(--btn-size); font-weight: var(--btn-weight); line-height: var(--btn-lh); letter-spacing: var(--btn-ls);
 }
@@ -83,7 +85,7 @@ button {
 #rp-import-report .rp-report-head { font-weight: 600; margin: 6px 0 0; }
 button[aria-pressed="true"] { color: var(--on-fg); background: var(--on-bg); border: var(--on-border); box-shadow: var(--on-shadow); }
 button:focus-visible, input:focus-visible, textarea:focus-visible { outline: 3px solid var(--accent); outline-offset: 1px; }
-input[type=text] { min-height: 44px; padding: 6px 10px; color: var(--input-fg); background: var(--input-bg); border: var(--input-border); border-radius: var(--input-radius); }
+input[type=text] { max-width: 100%; min-height: 44px; padding: 6px 10px; color: var(--input-fg); background: var(--input-bg); border: var(--input-border); border-radius: var(--input-radius); }
 textarea { width: 100%; min-height: 64px; padding: 8px 10px; color: var(--input-fg); background: var(--input-bg); border: var(--input-border); border-radius: var(--textarea-radius); resize: vertical; }
 #rp-identity button { color: var(--notice-btn-fg); }
 #rp-identity input { color: var(--notice-input-fg); }
@@ -120,7 +122,7 @@ summary { cursor: pointer; min-height: 32px; padding: 4px 0; }
 .ask label { display: block; font-weight: 600; margin-bottom: 2px; }
 .req { color: var(--danger); }
 .field-label { display: block; color: var(--card-muted); font-size: .9rem; margin-top: 8px; }
-.toggle { min-height: 32px; padding: 0 10px; font-size: .85rem; }
+.toggle { min-height: 32px; padding: 0 10px; font-size: .85rem; box-shadow: none; }
 .card[data-state="answered"]:not([data-expanded]) .rp-detail { display: none; }
 .card:not([data-state="answered"]) .toggle { display: none; }
 .rp-broken { color: var(--card-muted); overflow-wrap: anywhere; }
@@ -169,7 +171,7 @@ summary { cursor: pointer; min-height: 32px; padding: 4px 0; }
 #rp-viewer[open] { display: flex; flex-direction: column; gap: 6px; }
 #rp-viewer [hidden] { display: none !important; }
 #rp-viewer button, #rp-viewer select { flex-shrink: 0; min-width: 44px; font-size: .9rem; }
-#rp-viewer button { padding: 4px 6px; }
+#rp-viewer button { padding: 4px 6px; box-shadow: none; }
 .rv-top, .rv-tools, .rv-group, .rv-switch, .rv-picks { display: flex; gap: 4px; flex-shrink: 0; }
 .rv-title { flex: 1; min-width: 0; align-self: center; font-weight: 700; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 .rv-tools { flex-wrap: wrap; column-gap: 8px; }

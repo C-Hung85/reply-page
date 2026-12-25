@@ -254,6 +254,16 @@ whitesmoke f5f5f5 yellow ffff00 yellowgreen 9acd32
 NAMED_COLOURS = {name: "#" + code for name, code in zip(_NAMES[::2], _NAMES[1::2])}
 
 
+# 套用設計時固定加上的規則，內建外觀沒有：沒有空白的長字也換行，輪次標籤不拆成兩行，
+# 批次核准的按鈕不緊貼分組底線與彼此（邊框粗或有陰影時會疊在一起）。
+# word-break 是給不支援 overflow-wrap: anywhere 的 Safari（15.4 以前）
+FIXED_RULES = """\
+.wrap { word-break: break-word; overflow-wrap: anywhere; }
+.round { white-space: nowrap; }
+.bulk button { margin: 8px 8px 0 0; }
+"""
+
+
 # ---------- 單一數值 ----------
 
 _NUMBER = r"[+-]?(?:[0-9]+(?:\.[0-9]+)?|\.[0-9]+)"
@@ -770,7 +780,7 @@ class _Resolver:
         css = _rule(blocks[0])
         if not fixed:
             css += f"@media (prefers-color-scheme: dark) {{\n{_rule(blocks[1])}}}\n"
-        return Design(css, tone if fixed else "auto", self.warnings, self.source_rows(), self.unused())
+        return Design(css + FIXED_RULES, tone if fixed else "auto", self.warnings, self.source_rows(), self.unused())
 
     def source_rows(self) -> list:
         """兩種模式的來源相同時合成一列。"""
