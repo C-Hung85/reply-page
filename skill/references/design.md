@@ -133,7 +133,7 @@ components:
 | 頁面次要文字 | `on-surface-variant` | 由頁面文字調淡 |
 | 卡片次要文字 | `on-surface-variant` | 由卡片文字調淡 |
 | 分隔線與邊框 | `outline` | 由卡片文字調淡 |
-| 強調色（已選按鈕、輪次標籤、連結、焦點外框） | `primary` | 內建 |
+| 強調色（已選按鈕、輪次標籤、連結、焦點外框；和一般按鈕底色的對比不到 3:1 時不用在已選按鈕，見「元件」） | `primary` | 內建 |
 | 強調色上的文字 | `on-primary` | 黑或白，取較清楚的 |
 | 必填標記 | `error` | 內建 |
 | 需重新回覆的卡片左側線 | `warning` | 內建 |
@@ -191,7 +191,7 @@ components:
 | `shot` | 截圖外框 | `borderColor`、`borderWidth`、`borderStyle`、`rounded` |
 
 - `borderStyle`：`solid`、`dashed`、`dotted`、`double`、`none`。輪次標籤與提示框原本沒有邊框，要寫 `borderWidth` 才會出現。
-- 已選與一般按鈕的底色對比不到 3:1 時（例如 `button` 的底色就是強調色），已選的按鈕會加上勾選符號；沒寫 `button-selected` 的 `backgroundColor` 時，還會把一般按鈕的底色與文字顏色對調。自己寫的 `button-selected` 優先。
+- 已選與一般按鈕的底色對比不到 3:1 時（例如 `button` 的底色就是強調色），已選的按鈕會加上勾選符號；沒寫 `button-selected` 的 `backgroundColor` 時，還會把一般按鈕的底色與文字顏色對調；但寫了 `button-selected` 的 `textColor`、在對調後的底色上讀不清楚時不對調。自己寫的 `button-selected` 優先。
 - `padding`：一個長度，四邊相同。
 - `shadow`：`none`，或「水平 垂直 模糊 顏色」，例如 `"0 2px 8px rgba(0, 0, 0, 0.2)"`；模糊可省略。
 
@@ -265,8 +265,12 @@ uv run --no-project --with playwright python -I <skill>/scripts/shoot.py <暫存
 | 「要加單位」 | 補上 `px` |
 | 「是半透明的」（`rgba()`） | 改成它疊在所在底色上看到的顏色，寫成 `#RRGGBB`；例如白底上的 12% 黑是 `#e0e0e0` |
 | 「看不懂顏色」（`#RRGGBBAA`、`transparent`、`oklch()` 等） | 換算成 `#RRGGBB`；帶透明度的取疊在所在底色上看到的顏色，`transparent` 就寫所在的底色。不要邊框時用 `borderWidth: 0px` |
-| 「看不懂長度」（`16px 24px`、`normal`、`50%` 等） | 只能寫一個長度：兩個值取中間（`16px 24px` 寫 `20px`）；`letterSpacing: normal` 寫 `0px` |
+| 「看不懂長度」（`16px 24px`、`normal`、`50%` 等） | 只能寫一個長度：兩個值取中間（`16px 24px` 寫 `20px`）；`letterSpacing: normal` 寫 `0px`；圓角 `50%` 在按鈕、欄位、標籤寫 `9999px`，其他寫 `32px` |
 | 「看不懂行高」（`150%`、`normal`） | 寫倍數：`150%` 寫 `1.5`，`normal` 寫 `1.5` |
+| 「看不懂粗細」（`semibold` 等） | 寫數字：`medium` 是 `500`，`semibold` 是 `600`，`extrabold` 是 `800` |
+| 「看不懂字體」（`var(--font)` 等） | 直接寫字體名稱，例如 `"Georgia, serif"`；名稱裡的底線、句點等符號也不能用 |
+| 「看不懂邊框樣式」（`groove`、`inset` 等） | 改用 `solid`，或「元件」一節列出的其他樣式 |
+| 「看不懂陰影」（多組陰影、擴散值、`inset`） | 只留第一組；四個長度時刪掉第四個（擴散）；`inset` 不支援，改寫 `none` |
 | 「對比只有 …」 | 調整訊息裡的顏色，直到不再警告；標「推算」的可以照提示直接指定 |
 | 「太接近 … 看得出選了哪一個」 | 已自動加勾選符號，但仍不夠明顯：讓 `button-selected` 的底色和按鈕底色差更多 |
 | 「沒有看得見的邊框」 | 給該元件 `borderWidth` 與看得出來的 `borderColor`，或差更多的底色；陰影不算 |

@@ -738,6 +738,57 @@ def test_values_set_for_the_selected_button_win_over_the_swap():
     assert "淺色模式" in warnings[0] and "已選按鈕" in warnings[0] and "勾選符號" in warnings[0]
 
 
+def filled(button=None, selected=None, background="#eeeeee"):
+    return resolve_design(merge(FILLED, {"colors": {"background": background}, "components": {
+        "button": button or {"borderWidth": "0px"}, "button-selected": selected or {}}}))
+
+
+def test_swapped_button_gets_a_border_when_its_fill_disappears():
+    for button in ({"borderWidth": "0px"}, {"borderStyle": "none"}):
+        design = filled(button)
+        found = css_vars(design, "light")
+        assert found["on-border"] == "1px solid #1a5fb4" and found["on-bg"] == "#ffffff"
+        assert found["btn-border"].startswith("0px solid" if "borderWidth" in button else "1px none")
+        assert design.warnings == []
+        assert dict(design.sources)["已選按鈕的邊框寬度"] == dict(design.sources)["已選按鈕的邊框樣式"] == "推算"
+    # 有寫的顏色與樣式照用
+    assert css_vars(filled(selected={"borderColor": "#aa0000", "borderStyle": "dashed"}), "light")[
+        "on-border"] == "1px dashed #aa0000"
+
+
+def test_no_extra_border_when_it_is_written_or_not_needed():
+    design = filled(selected={"borderWidth": "0px"})
+    assert css_vars(design, "light")["on-border"].startswith("0px")
+    assert len(design.warnings) == 1 and "看不出範圍" in design.warnings[0]
+    assert css_vars(filled(selected={"borderStyle": "none"}), "light")["on-border"].split()[1] == "none"
+    assert css_vars(filled({"borderWidth": "3px"}), "light")["on-border"] == "3px solid #1a5fb4"
+    # 對調後的底色在卡片和頁面上都看得出來
+    dark = resolve_design({"colors": {"background": "#dddddd", "surface": "#ffffff"}, "components": {"button": {
+        "backgroundColor": "#1a5fb4", "textColor": "#ffee88", "borderWidth": "0px"}}})
+    assert css_vars(dark, "light")["on-border"].startswith("1px")  # 對頁面不到 1.2:1
+    clear = resolve_design({"colors": {"background": "#999999", "surface": "#ffffff"}, "components": {"button": {
+        "backgroundColor": "#1a5fb4", "textColor": "#ffdd55", "borderWidth": "0px"}}})
+    assert css_vars(clear, "light")["on-border"].startswith("0px") and clear.warnings == []
+
+
+def test_the_extra_border_is_decided_per_mode():
+    design = resolve_design({
+        "colors": {"primary": "#1a5fb4",
+                   "light": {"background": "#ffffff", "on-surface": "#111111"},
+                   "dark": {"background": "#111111", "on-surface": "#eeeeee"}},
+        "components": {"button": {"backgroundColor": "{colors.primary}", "textColor": "#ffffff", "borderWidth": "0px"}}})
+    assert css_vars(design, "light")["on-border"] == "1px solid #1a5fb4"
+    assert css_vars(design, "dark")["on-border"] == "0px solid #1a5fb4"
+    assert ("已選按鈕的邊框寬度（淺色）", "推算") in design.sources
+    assert ("已選按鈕的邊框寬度（深色）", "components.button.borderWidth") in design.sources
+
+
+@pytest.mark.parametrize("text", [
+    "0 1px 3px rgba(0, 0, 0, .1), 0 1px 2px rgba(0, 0, 0, .06)", "0 1px #000, 0 2px #111", "0 1px 2px rgba(0,0,0,.1) inset"])
+def test_shadow_lists_are_reported_as_shadows(text):
+    assert "看不懂陰影" in design_error({"components": {"card": {"shadow": text}}})
+
+
 def test_identical_button_styles_are_no_longer_an_error():
     same = {"textColor": "#000000", "backgroundColor": "#ffffff", "borderColor": "#000000"}
     design = resolve_design({"components": {"button": same, "button-selected": same}})

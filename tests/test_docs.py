@@ -124,6 +124,13 @@ MESSAGE_CASES = {  # 看不懂的寫法: (設定, 表格要給的寫法)
     "percent": ({"typography": {"body": {"lineHeight": "150%"}}}, "1.5"),
     "normal": ({"typography": {"body": {"letterSpacing": "normal"}}}, "0px"),
     "unit": ({"rounded": {"md": "8"}}, "px"),
+    "round": ({"rounded": {"md": "50%"}}, "`50%`"),
+    "shadow-list": ({"components": {"card": {"shadow": "0 1px 3px rgba(0, 0, 0, .1), 0 1px 2px rgba(0, 0, 0, .06)"}}},
+                    "第一組"),
+    "spread": ({"components": {"card": {"shadow": "0 1px 3px 1px rgba(0, 0, 0, .1)"}}}, "擴散"),
+    "weight": ({"typography": {"body": {"fontWeight": "semibold"}}}, "600"),
+    "font": ({"typography": {"body": {"fontFamily": "var(--font)"}}}, "字體名稱"),
+    "border-style": ({"components": {"card": {"borderStyle": "groove"}}}, "`solid`"),
 }
 
 

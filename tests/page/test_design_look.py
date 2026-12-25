@@ -21,12 +21,15 @@ DESIGNS = {
     # 內距最小、圓角最大
     "tight": LOW.replace("md: 0px", "md: 32px").replace("lg: 0px", "lg: 32px").replace("pill: 0px", "pill: 9999px"),
     "low-filled": LOW.replace("  button:\n", FILLED), "high-filled": HIGH.replace("  button:\n", FILLED),
+    # 沒有寫已選按鈕的邊框寬度：對調後的底色和卡片相近，補 1 px 邊框
+    "low-outlined": LOW.replace("  button:\n", FILLED).replace(
+        "  button-selected:\n    borderWidth: 0px\n", "  button-selected:\n"),
 }
 SCREENS = [(name, width) for name in ("built-in", "low", "high") for width in (1280, 375, 320)] + [
     # 700 是左右並排的最小視窗寬度
     ("low-960", 1280), ("high-560", 1280), ("high", 700),
     ("tight", 1280), ("tight", 320),
-    ("low-filled", 320), ("high-filled", 1280), ("high-filled", 700), ("high-filled", 375), ("high-filled", 320)]
+    ("low-filled", 320), ("low-outlined", 375), ("low-outlined", 320), ("high-filled", 1280), ("high-filled", 700), ("high-filled", 375), ("high-filled", 320)]
 
 
 @pytest.fixture(scope="module")
@@ -407,7 +410,7 @@ def test_limit_designs_have_no_range_warnings():
 MARK = """e => getComputedStyle(e, "::before").content"""
 
 
-@pytest.mark.parametrize("design", ["low-filled", "high-filled"])
+@pytest.mark.parametrize("design", ["low-filled", "low-outlined", "high-filled"])
 @pytest.mark.parametrize("width", [375, 320])
 def test_check_mark_fits_on_every_kind_of_selected_button(look, design, width):
     p = look(DESIGNS[design], width)
@@ -426,6 +429,9 @@ def test_check_mark_fits_on_every_kind_of_selected_button(look, design, width):
         assert chosen != plain["background-color"]
     assert p.evaluate(PROBLEMS, ".wrap") == []
     assert p.locator(PLAIN).evaluate(MARK) == "none"
+    if design == "low-outlined":
+        assert styles(p, SELECTED, ["border-top-width", "border-top-color"]) == {
+            "border-top-width": "1px", "border-top-color": styles(p, PLAIN, ["background-color"])["background-color"]}
     # 讀屏讀到的名稱沒有符號，選取狀態由 aria-pressed 表示
     assert p.locator('[data-id="answered"]').get_by_role("button", name="核准", exact=True, pressed=True).count() == 1
     open_viewer(p, "stack", "single")

@@ -281,7 +281,7 @@ _NUMBER_RE = re.compile(_NUMBER)
 _LENGTH_RE = re.compile(rf"({_NUMBER})(px|rem|em)?", re.IGNORECASE)
 _REFERENCE_RE = re.compile(r"\{([^\s{}]+)\}")
 _FUNCTION_RE = re.compile(r"(rgb|hsl)a?\(([^()]*)\)", re.IGNORECASE)
-_SHADOW_RE = re.compile(r"([^\s(]+)\s+([^\s(]+)(?:\s+([^\s(a-zA-Z#{][^\s(]*))?\s+([a-zA-Z#{].*)")
+_SHADOW_RE = re.compile(r"([^\s(]+)\s+([^\s(]+)(?:\s+([^\s(a-zA-Z#{][^\s(]*))?\s+([a-zA-Z#{][^\s,()]*(?:\([^()]*\))?)")
 _FONT_RE = re.compile(r"""\s*(?:"([^"]*)"|'([^']*)'|([^"',]*))\s*""")
 
 
@@ -377,6 +377,11 @@ def _close_fills(colours: dict) -> bool:
         contrast(selected.value, plain.value) < SELECTED_CONTRAST)
 
 
+def _faint(colours: dict, name: str, place: str) -> bool:
+    """name 和所在的地方 place 幾乎同色。"""
+    return contrast(colours[name].value, colours[place].value) < EDGE_CONTRAST
+
+
 def _font_stack(text: str) -> str:
     """字體名稱重新加上引號，備用字體接在後面或第一個通用字體之前；看不懂時 raise ValueError。"""
     names, position = [], 0
@@ -434,7 +439,8 @@ class _Resolver:
         self.sources = {}  # 頁面用途: {模式: 來源}；和模式無關的，模式是 None
         self.shape = {}  # 和模式無關的變數
         self.sizes = {}  # 變數前綴: 字級（px）
-        self.borders = {}  # 變數前綴: (寬度 px, 樣式)
+        self.borders = {}  # 變數前綴: (寬度 px, 樣式)；已選按鈕的依模式決定
+        self.selected_border = None  # 已選按鈕原本的 (寬度與樣式, 來源)
 
     # 讀取
 
@@ -667,6 +673,9 @@ class _Resolver:
                     sources["樣式"] != BUILT_IN or self.at(f"{path}.borderColor") is not None):
                 self.warn(f"{path}：{label}原本沒有邊框，要加上 borderWidth 才看得到邊框")
             self.borders[prefix] = (width, style)
+            if name == "button-selected":
+                self.selected_border = (width, style), sources
+                continue
             for part, source in sources.items():
                 self.note(f"{label}的邊框{part}", source)
         width, style = self.borders["card"]
@@ -692,7 +701,7 @@ class _Resolver:
 
         for (name, prop), (var, default) in COMPONENT_COLOURS.items():
             colours[var] = self.colour(f"components.{name}.{prop}", mode) or colours[default]
-        self.separate_selected(colours)
+        self.separate_selected(colours, mode)
         if all(colours[own].value == colours[page].value
                for own, page in (("card-fg", "surface-fg"), ("card-bg", "surface"))):
             colours["card-muted"] = colours["surface-muted"]
@@ -705,24 +714,33 @@ class _Resolver:
             colours[var] = colours[follows if styled else default]
         return colours, self.shadows(mode), tone
 
-    def separate_selected(self, colours: dict):
+    def separate_selected(self, colours: dict, mode: str | None):
         """已選與一般按鈕的底色太接近時，加勾選符號，並把已選按鈕改成一般按鈕的文字色與底色對調。
 
         設計為已選按鈕寫的值優先。寫了文字顏色、在對調後的底色上卻讀不清楚時，不對調。
+        對調後的底色和卡片或頁面幾乎相同、又沒有邊框時，補上 1 px 實線。
         """
         def written(prop):
             return self.at(f"components.button-selected.{prop}") is not None
 
-        if not _close_fills(colours):
-            return
-        self.marked = True
-        text = colours["on-fg"] if written("textColor") else colours["btn-bg"]
-        if written("backgroundColor") or (
-                written("textColor") and contrast(text.value, colours["btn-fg"].value) < TEXT_CONTRAST):
-            return
-        colours["on-bg"], colours["on-fg"] = colours["btn-fg"], text
-        if not written("borderColor"):
-            colours["on-border"] = colours["btn-bg"]
+        self.borders["on"], sources = self.selected_border
+        if _close_fills(colours):
+            self.marked = True
+            text = colours["on-fg"] if written("textColor") else colours["btn-bg"]
+            if not written("backgroundColor") and not (
+                    written("textColor") and contrast(text.value, colours["btn-fg"].value) < TEXT_CONTRAST):
+                colours["on-bg"], colours["on-fg"] = colours["btn-fg"], text
+                if not written("borderColor"):
+                    colours["on-border"] = colours["btn-bg"]
+                width, style = self.borders["on"]
+                hidden = not width or (style == "none" and not written("borderStyle"))
+                if hidden and not written("borderWidth") and any(
+                        _faint(colours, "on-bg", place) for place in EDGES["button-selected"]):
+                    self.borders["on"] = 1, style if written("borderStyle") else "solid"
+                    sources = {part: source if part == "樣式" and written("borderStyle") else DERIVED
+                               for part, source in sources.items()}
+        for part, source in sources.items():
+            self.note(f"{COMPONENTS['button-selected'].label}的邊框{part}", source, mode)
 
     def shadows(self, mode: str | None) -> dict:
         shadows = {}
@@ -795,9 +813,6 @@ class _Resolver:
 
         陰影不算：展開鈕與放大畫面的按鈕沒有陰影。由文字推算的邊框，以及內建邊框在內建底色上，都算看得見。
         """
-        def faint(var, place):
-            return contrast(colours[var].value, colours[place].value) < EDGE_CONTRAST
-
         for name, places in EDGES.items():
             prefix, label, properties = COMPONENTS[name]
             border = f"{prefix}-border"
@@ -807,10 +822,10 @@ class _Resolver:
             def outlined(place):
                 source = colours[border].source
                 return drawn and (source == DERIVED or source == colours[place].source == BUILT_IN
-                                  or not faint(border, place))
+                                  or not _faint(colours, border, place))
 
             hidden = "、".join(PLACES[place] for place in places
-                              if faint(f"{prefix}-bg", place) and not outlined(place))
+                              if _faint(colours, f"{prefix}-bg", place) and not outlined(place))
             if hidden:
                 note = "（小按鈕沒有陰影，不能只靠陰影）" if "shadow" in properties else ""
                 self.warn_unclear(
