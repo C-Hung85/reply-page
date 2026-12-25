@@ -102,18 +102,20 @@ def test_saves_then_exits(page, capsys):
     (403, {"Origin": "https://evil.example"}),
     (403, {"drop": ("Origin",)}),
     (415, {"Content_Type": "text/plain"}),
-    (405, {"method": "GET"}),
+    (405, {"method": "GET", "body": b""}),
     (404, {"path": "/other"}),
-    (413, {"Content_Length": str(3 * 1024 * 1024)}),
-    (400, {"Content_Length": "abc"}),
-    (400, {"Content_Length": "-1"}),
+    (413, {"Content_Length": str(3 * 1024 * 1024), "body": b""}),
+    (400, {"Content_Length": "abc", "body": b""}),
+    (400, {"Content_Length": "-1", "body": b""}),
     (400, {"body": b"not json"}),
     (400, {"changes": {"page": "other"}}),
     (400, {"changes": {"round": 2}}),
 ])
 def test_bad_requests_are_refused_and_do_not_end_it(page, status, kwargs):
     kwargs = dict(kwargs)
-    body = kwargs.pop("body", None) or _body(page, **kwargs.pop("changes", {}))
+    # 不讀內容就拒絕的幾種只送標頭：Windows 關閉還有未讀內容的連線時，對方可能收不到狀態碼
+    changes = kwargs.pop("changes", {})
+    body = kwargs.pop("body") if "body" in kwargs else _body(page, **changes)
     with running(page) as (info, codes, t):
         assert _post(info, body, **kwargs).status == status
         assert _saved(page) == [] and t.is_alive()
