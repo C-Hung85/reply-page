@@ -6,6 +6,7 @@ import re
 import secrets
 import shlex
 import shutil
+import stat
 import sys
 import tempfile
 from pathlib import Path
@@ -37,7 +38,17 @@ def load_site(page_dir: Path) -> dict:
 
 
 def checkout_dir(page_dir: Path) -> Path:
-    return page_dir / ".site" / "checkout"
+    base = page_dir / ".site" / "checkout"
+    reopened = base / ".sites-checkout"  # 官方工具在空資料夾取回專案時放這裡
+    return reopened if (reopened / ".git").exists() else base
+
+
+def _remove(path: Path) -> None:
+    def retry(func, name, _error):
+        os.chmod(name, stat.S_IWRITE)  # git 物件是唯讀的，Windows 不讓直接刪
+        func(name)
+
+    shutil.rmtree(path, onerror=retry)
 
 
 def pack(page_dir: Path) -> Path:
@@ -52,7 +63,7 @@ def pack(page_dir: Path) -> Path:
     worker = worker.replace('/*__PAGE__*/""', json.dumps(page), 1)
 
     out = checkout_dir(page_dir)
-    _write(out.parent / ".gitignore", "*\n")  # checkout 自己是 git repo，不進專案的 repo
+    _write(page_dir / ".site" / ".gitignore", "*\n")  # checkout 自己是 git repo，不進專案的 repo
     _write(out / "dist" / "server" / "index.js", worker)
     shutil.copytree(HOSTING / "drizzle", out / "drizzle", dirs_exist_ok=True)
     manifest = {"d1": "DB", "r2": None}
@@ -137,7 +148,7 @@ def steps(page_dir: Path, plugin_root: Path, windows: bool) -> str:
     # 換過電腦或刪過 .site：官方工具要先在空資料夾取回原本的 git 歷史
     reopen = bool(site.get("url")) and not (work / ".git").exists()
     if reopen and work.exists():
-        shutil.rmtree(work)
+        _remove(work)
     work.mkdir(parents=True, exist_ok=True)
 
     flow = _command(["node", plugin_root / "scripts" / "site-workflow.mjs", "--project-id"], windows) + " "

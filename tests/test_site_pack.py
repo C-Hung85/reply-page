@@ -184,3 +184,27 @@ def test_steps_wait_in_one_call(page, plugin):
         first = code.splitlines()[0]
         assert first.startswith("// @exec: ")
         assert json.loads(first.removeprefix("// @exec: "))["yield_time_ms"] == 120000
+
+
+def test_reopened_checkout_is_used(page, plugin):
+    """官方工具在空資料夾取回專案時，會放進內層的 .sites-checkout。"""
+    _site(page, url="https://x.example")
+    nested = page / ".site" / "checkout" / ".sites-checkout"
+    (nested / ".git").mkdir(parents=True)
+    assert pack(page) == nested == checkout_dir(page)
+    assert (nested / "dist/server/index.js").is_file()
+    code = steps(page, plugin, windows=True)
+    assert "archivePath" in code and ".sites-checkout" in code
+    assert (nested / ".git").is_dir()
+
+
+def test_reopen_clears_read_only_leftovers(page, plugin):
+    """中斷的取回會留下唯讀的 git 物件，Windows 上不能直接刪。"""
+    _site(page, url="https://x.example")
+    pack(page)
+    stuck = checkout_dir(page) / ".sites-checkout-x" / "object"
+    stuck.parent.mkdir()
+    stuck.write_text("x", encoding="utf-8")
+    stuck.chmod(0o444)
+    steps(page, plugin, windows=True)
+    assert list(checkout_dir(page).iterdir()) == []
