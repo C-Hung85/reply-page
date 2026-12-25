@@ -49,13 +49,15 @@ body {
   margin: 0; background: var(--bg); color: var(--page-fg);
   font-family: var(--body-font); font-size: var(--body-size); font-weight: var(--body-weight); line-height: var(--body-lh); letter-spacing: var(--body-ls);
 }
-.wrap { max-width: var(--page-width); margin: 0 auto; padding: 12px 14px 48px; }
+.wrap { max-width: var(--page-width); margin: 0 auto; padding: 12px 14px 48px;
+  /* 沒有空白的長字也換行；word-break 是給不支援 overflow-wrap: anywhere 的 Safari（15.4 以前）*/
+  word-break: break-word; overflow-wrap: anywhere; }
 header { padding: 8px 0 4px; }
 h1 { margin: 0 0 4px; color: var(--title-fg); font-family: var(--title-font); font-size: var(--title-size); font-weight: var(--title-weight); line-height: var(--title-lh); letter-spacing: var(--title-ls); }
 .round {
   color: var(--badge-fg); background: var(--badge-bg); border: var(--badge-border); border-radius: var(--badge-radius);
   font-family: var(--badge-font); font-size: var(--badge-size); font-weight: var(--badge-weight); line-height: var(--badge-lh); letter-spacing: var(--badge-ls);
-  padding: 1px 10px; margin-left: 6px; vertical-align: middle;
+  padding: 1px 10px; margin-left: 6px; vertical-align: middle; white-space: nowrap;
 }
 .intro, .contact, .meta { color: var(--page-muted); margin: 4px 0; white-space: pre-wrap; }
 .bar { display: flex; flex-wrap: wrap; gap: 8px 14px; align-items: center; margin: 8px 0; }
@@ -123,12 +125,12 @@ summary { cursor: pointer; min-height: 32px; padding: 4px 0; }
 .req { color: var(--danger); }
 .field-label { display: block; color: var(--card-muted); font-size: .9rem; margin-top: 8px; }
 .toggle { min-height: 32px; padding: 0 10px; font-size: .85rem; box-shadow: none; }
+/* 不緊貼分組底線與彼此 */
+.bulk button { margin: 8px 8px 0 0; }
 .card[data-state="answered"]:not([data-expanded]) .rp-detail { display: none; }
 .card:not([data-state="answered"]) .toggle { display: none; }
 .rp-broken { color: var(--card-muted); overflow-wrap: anywhere; }
 /* ----- 截圖比較（對應腳本 6b）----- */
-/* word-break 是給不支援 overflow-wrap: anywhere 的 Safari（15.4 以前）*/
-.card.rp-has-shots { word-break: break-word; overflow-wrap: anywhere; }
 .rp-shot { position: relative; margin: 14px 0; padding-top: 8px; border-top: 1px solid var(--line); }
 .rp-shot-label { font-weight: 700; font-size: 1.05rem; }
 .rp-shot-caption, .rp-ver-effect, .rp-clipped { color: var(--card-muted); font-size: .9rem; }

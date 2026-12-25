@@ -548,7 +548,8 @@ def test_border_width_range(name):
     for given, used, warned in ((0, 0, 0), (6, 6, 0), (-1, 0, 1), (7, 6, 1)):
         design = resolve_design({"components": {name: {"borderWidth": f"{given}px"}}})
         border = css_vars(design, "light")[f"{COMPONENTS[name].prefix}-border"]
-        assert border.startswith(f"{used}px solid #") and len(design.warnings) == warned
+        assert border.startswith(f"{used}px solid #")
+        assert len([w for w in design.warnings if "超出範圍" in w]) == warned
 
 
 def test_shadow_ranges():
@@ -598,13 +599,28 @@ def test_font_family_names():
     def font(text):
         return light(nest("typography.body.fontFamily", text))["body-font"]
     assert font('思源宋體, "Noto Serif TC", serif') == (
-        '"思源宋體", "Noto Serif TC", serif, "Source Han Serif TC", "Songti TC", "PMingLiU"')
-    assert font("'Fira Code', monospace").startswith('"Fira Code", monospace, ui-monospace, "Consolas"')
+        '"思源宋體", "Noto Serif TC", "Source Han Serif TC", "Songti TC", "PMingLiU", serif')
+    assert font("'Fira Code', monospace") == (
+        '"Fira Code", ui-monospace, "Consolas", "Noto Sans TC", "PingFang TC", "Microsoft JhengHei", monospace')
     sans = '"Noto Sans TC", "PingFang TC", "Microsoft JhengHei", system-ui, sans-serif'
     assert font("Inter") == f'"Inter", {sans}'
-    assert font("Inter, sans-serif") == (
-        '"Inter", sans-serif, "Noto Sans TC", "PingFang TC", "Microsoft JhengHei", system-ui')
+    assert font("Inter, sans-serif") == f'"Inter", {sans}'
     assert font('"A, B"') == f'"A, B", {sans}'
+
+
+def test_chinese_fonts_come_before_a_generic_family():
+    """serif 等通用字體已經包含中文，排在它後面的字體不會用到。"""
+    def font(text):
+        return light(nest("typography.body.fontFamily", text))["body-font"]
+    serif = '"Noto Serif TC", "Source Han Serif TC", "Songti TC", "PMingLiU", serif'
+    assert font("Georgia, serif") == f'"Georgia", {serif}'
+    assert font("Serif") == serif
+    assert font("Georgia, serif, Arial, sans-serif") == f'"Georgia", {serif}, "Arial", sans-serif'
+    assert font('"noto serif tc", serif, SERIF') == (
+        '"noto serif tc", "Source Han Serif TC", "Songti TC", "PMingLiU", serif')
+    # 系統字體只對應一種字體，缺的字會往後找，所以後面的字體仍有作用
+    assert font('-apple-system, "Segoe UI", sans-serif') == (
+        '-apple-system, "Segoe UI", "Noto Sans TC", "PingFang TC", "Microsoft JhengHei", system-ui, sans-serif')
 
 
 @pytest.mark.parametrize("text", ['"Inter', "Inter'", 'In"ter"', "A,,B", "", "A(B)", "<b>", "A\nB"])
@@ -846,3 +862,63 @@ def test_written_secondary_text_is_not_adjusted():
     design = resolve_design({"colors": {"background": "#ffffff", "on-surface-variant": "#999999"}})
     assert css_vars(design, "light")["page-muted"] == "#999999"
     assert any("頁面的次要文字顏色" in w for w in design.warnings)
+
+
+def edge_warnings(tokens):
+    return [w for w in resolve_design(tokens).warnings if "看不出範圍" in w]
+
+
+PLAIN = {"colors": {"background": "#eeeeee", "surface": "#ffffff", "on-surface": "#111111", "outline": "#777777"}}
+
+
+def with_component(name, **properties):
+    return merge(PLAIN, {"components": {name: properties}})
+
+
+@pytest.mark.parametrize("name", ["button", "input"])
+@pytest.mark.parametrize("properties", [
+    {"borderWidth": "0"}, {"borderStyle": "none"}, {"borderColor": "#fff"},
+])
+def test_invisible_edges_are_reported(name, properties):
+    found = edge_warnings(with_component(name, **properties))
+    assert len(found) == 1
+    assert "淺色模式" in found[0] and "卡片" in found[0] and f"components.{name}" in found[0]
+    assert "borderWidth" in found[0] and "borderColor" in found[0]
+    assert "頁面" not in found[0] and "提示框" not in found[0]
+
+
+@pytest.mark.parametrize("name", ["button", "input"])
+@pytest.mark.parametrize("background, place", [("#eeeeee", "頁面"), ("#fff3cd", "提示框")])
+def test_invisible_edges_on_the_page_and_in_notices(name, background, place):
+    found = edge_warnings(with_component(name, borderWidth="0", backgroundColor=background))
+    assert len(found) == 1 and place in found[0] and "卡片" not in found[0]
+
+
+@pytest.mark.parametrize("shadow, visible", [
+    ("0 2px #777777", True), ("0 0 4px rgba(0, 0, 0, 0.3)", True), ("none", False),
+    ("0 0 0 #000000", False), ("0 2px 4px rgba(0, 0, 0, 0)", False), ("2px 2px #ffffff", False),
+])
+def test_a_visible_shadow_is_an_edge_for_buttons(shadow, visible):
+    assert bool(edge_warnings(with_component("button", borderWidth="0", shadow=shadow))) != visible
+
+
+def test_selected_button_without_an_edge_is_reported():
+    tokens = merge(with_component("button", backgroundColor="#333333", textColor="#ffffff"), {"components": {
+        "button-selected": {"backgroundColor": "#ffffff", "textColor": "#111111", "borderWidth": "0"}}})
+    found = edge_warnings(tokens)
+    assert len(found) == 1 and "components.button-selected" in found[0]
+
+
+def test_invisible_edges_are_checked_in_each_mode():
+    tokens = merge(PAIRED, {"components": {"input": {"borderWidth": "0"}}})
+    assert [w[:4] for w in edge_warnings(tokens)] == ["淺色模式", "深色模式"]
+    tokens["components"]["input"]["backgroundColor"] = "#ffffff"
+    assert [w[:4] for w in edge_warnings(tokens)] == ["淺色模式"]
+
+
+@pytest.mark.parametrize("tokens", [
+    {}, {"typography": {"body": {"fontFamily": "Georgia, serif"}}}, PLAIN, PAIRED,
+    with_component("button", borderWidth="0", backgroundColor="#dddddd"),
+])
+def test_visible_edges_are_not_reported(tokens):
+    assert edge_warnings(tokens) == []

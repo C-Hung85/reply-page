@@ -13,13 +13,14 @@ FIXTURES = Path(__file__).resolve().parents[1] / "fixtures"
 LOW = (FIXTURES / "design_low.md").read_text(encoding="utf-8")
 HIGH = (FIXTURES / "design_high.md").read_text(encoding="utf-8")
 DESIGNS = {
+    "built-in": "",
     "low": LOW, "high": HIGH,
     "low-960": LOW.replace("page-width: 560px", "page-width: 960px"),
     "high-560": HIGH.replace("page-width: 960px", "page-width: 560px"),
     # 內距最小、圓角最大
     "tight": LOW.replace("md: 0px", "md: 32px").replace("lg: 0px", "lg: 32px").replace("pill: 0px", "pill: 9999px"),
 }
-SCREENS = [(name, width) for name in ("low", "high") for width in (1280, 375, 320)] + [
+SCREENS = [(name, width) for name in ("built-in", "low", "high") for width in (1280, 375, 320)] + [
     # 700 是左右並排的最小視窗寬度
     ("low-960", 1280), ("high-560", 1280), ("high", 700),
     ("tight", 1280), ("tight", 320)]
@@ -183,6 +184,17 @@ spacing:
             CARD: {"margin-top": "22px"}}.items():
         assert styles(p, selector, wanted) == wanted, selector
     assert "Georgia" in styles(p, "body", ["font-family"])["font-family"]
+
+
+def test_links_use_the_accent_colour_only_with_a_design(styled, look):
+    link = ".rp-evidence a"
+    p = look("")
+    assert styles(p, link, ["color"]) == {"color": "rgb(0, 0, 238)"}  # 瀏覽器的預設
+    p = styled('---\ncolors:\n  primary: "#040506"\n---\n')
+    assert styles(p, link, ["color"]) == {"color": GREEN}
+    # 頁面上的連結都在卡片裡，不在提示框；強調色只檢查對卡片底色的對比
+    assert p.locator("a").count() == p.locator(".card a").count() > 0
+    assert p.locator(".handled a, .warn a, .stale-note a, #rp-identity a").count() == 0
 
 
 def test_state_line_colours(styled):
@@ -357,7 +369,7 @@ def test_viewer_at_the_limits(look, design, width):
 
 
 def test_limit_designs_have_no_range_warnings():
-    for design in DESIGNS.values():
+    for design in filter(None, DESIGNS.values()):
         assert [w for w in resolve_design(parse_design(design)).warnings if "超出範圍" in w] == []
 
 

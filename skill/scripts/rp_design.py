@@ -211,6 +211,12 @@ TEXT_PAIRS = (  # (文字, 底色)。頁首的控制項和按鈕、欄位同色�
     ("input-fg", "input-bg"), ("notice-fg", "notice-bg"), ("del-fg", "del-bg"), ("ins-fg", "ins-bg"),
 )
 TEXT_CONTRAST, SELECTED_CONTRAST = 4.5, 3
+EDGES = {  # 元件: 放在哪些底色上
+    "button": ("card-bg", "bg", "notice-bg"),
+    "button-selected": ("card-bg", "bg"),
+    "input": ("card-bg", "bg", "notice-bg"),
+}
+PLACES = {"card-bg": "卡片", "bg": "頁面", "notice-bg": "提示框"}
 
 FONT_FALLBACKS = (  # (fontFamily 含有的字, 接在後面的字體)；依序比對，最後一組是內建清單
     ("monospace", ("ui-monospace", "Consolas", "Noto Sans TC", "PingFang TC", "Microsoft JhengHei", "monospace")),
@@ -220,6 +226,7 @@ FONT_FALLBACKS = (  # (fontFamily 含有的字, 接在後面的字體)；依序�
 GENERIC_FONTS = {  # 沒加引號時是 CSS 關鍵字，加了引號會失效
     "serif", "sans-serif", "monospace", "cursive", "fantasy", "system-ui", "ui-serif",
     "ui-sans-serif", "ui-monospace", "ui-rounded", "-apple-system"}
+CATCH_ALL_FONTS = {"serif", "sans-serif", "monospace", "cursive", "fantasy"}  # 包含中文，排在後面的字體用不到
 
 _NAMES = """
 aliceblue f0f8ff antiquewhite faebd7 aqua 00ffff aquamarine 7fffd4 azure f0ffff beige f5f5dc
@@ -254,14 +261,8 @@ whitesmoke f5f5f5 yellow ffff00 yellowgreen 9acd32
 NAMED_COLOURS = {name: "#" + code for name, code in zip(_NAMES[::2], _NAMES[1::2])}
 
 
-# 套用設計時固定加上的規則，內建外觀沒有：沒有空白的長字也換行，輪次標籤不拆成兩行，
-# 批次核准的按鈕不緊貼分組底線與彼此（邊框粗或有陰影時會疊在一起）。
-# word-break 是給不支援 overflow-wrap: anywhere 的 Safari（15.4 以前）
-FIXED_RULES = """\
-.wrap { word-break: break-word; overflow-wrap: anywhere; }
-.round { white-space: nowrap; }
-.bulk button { margin: 8px 8px 0 0; }
-"""
+# 只有套用設計時才加；內建外觀的連結沿用瀏覽器的顏色。連結只出現在卡片裡
+LINK_RULE = "a { color: var(--accent); }\n"
 
 
 # ---------- 單一數值 ----------
@@ -361,7 +362,7 @@ def _muted(text: Colour, background: Colour) -> Colour:
 
 
 def _font_stack(text: str) -> str:
-    """字體名稱重新加上引號，後面接備用字體；看不懂時 raise ValueError。"""
+    """字體名稱重新加上引號，備用字體接在後面或第一個通用字體之前；看不懂時 raise ValueError。"""
     names, position = [], 0
     while True:
         match = _FONT_RE.match(text, position)
@@ -380,7 +381,13 @@ def _font_stack(text: str) -> str:
     kind = re.sub(r"sans[- ]serif", "", text.lower())
     fallback = next(fonts for word, fonts in FONT_FALLBACKS if word in kind)
     fallback = [name if name in GENERIC_FONTS else f'"{name}"' for name in fallback]
-    return ", ".join(dict.fromkeys(names + fallback))
+    end = next((i for i, name in enumerate(names) if name in CATCH_ALL_FONTS), len(names))
+    ours = [name for name in fallback if name not in CATCH_ALL_FONTS]
+    last = [name for name in fallback if name in CATCH_ALL_FONTS]
+    unique = {}  # 字體名稱不分大小寫
+    for name in names[:end] + ours + names[end:] + ([] if end < len(names) else last):
+        unique.setdefault(name.lower(), name)
+    return ", ".join(unique.values())
 
 
 # ---------- 整份設計 ----------
@@ -737,6 +744,20 @@ class _Resolver:
             self.warn(f"{where}：{describe(['on-bg'])}和{describe(['btn-bg'])}太接近，對比只有 "
                       f"{ratio('on-bg', 'btn-bg')}，至少要 {SELECTED_CONTRAST}:1 才看得出選了哪一個")
 
+    def check_edges(self, colours: dict, shadows: dict, where: str):
+        """按鈕與欄位的底色和所在的地方相同時，要有看得見的邊框或陰影。"""
+        for name, places in EDGES.items():
+            prefix, label, properties = COMPONENTS[name]
+            background = colours[f"{prefix}-bg"].value
+            width, style = self.borders[prefix]
+            border = width and style != "none" and colours[f"{prefix}-border"].value != background
+            if border or _shadow_shows(shadows.get(f"{prefix}-shadow", "none"), background):
+                continue
+            hidden = "、".join(PLACES[place] for place in places if colours[place].value == background)
+            if hidden:
+                self.warn(f"{where}：{label}的底色和{hidden}相同，又沒有看得見的邊框{'或陰影' if 'shadow' in properties else ''}，"
+                          f"看不出範圍；請設定 components.{name} 的 borderWidth 與 borderColor，或改 backgroundColor")
+
     def colour_css(self, colours: dict, shadows: dict, tone: str) -> dict:
         found = {"color-scheme": tone}
         for var, colour in colours.items():
@@ -773,14 +794,16 @@ class _Resolver:
             colours, shadows, tone = self.colours(mode, mode or "light", has_colours)
             for var, colour in colours.items():
                 self.note(COLOUR_LABELS[var], colour.source, mode)
-            self.check_colours(colours, f"{MODES[tone if fixed else mode]}模式")
+            where = f"{MODES[tone if fixed else mode]}模式"
+            self.check_colours(colours, where)
+            self.check_edges(colours, shadows, where)
             blocks.append(self.colour_css(colours, shadows, tone))
         blocks[0].update({f"--{var}": value for var, value in self.shape.items()})
 
         css = _rule(blocks[0])
         if not fixed:
             css += f"@media (prefers-color-scheme: dark) {{\n{_rule(blocks[1])}}}\n"
-        return Design(css + FIXED_RULES, tone if fixed else "auto", self.warnings, self.source_rows(), self.unused())
+        return Design(css + LINK_RULE, tone if fixed else "auto", self.warnings, self.source_rows(), self.unused())
 
     def source_rows(self) -> list:
         """兩種模式的來源相同時合成一列。"""
@@ -791,6 +814,15 @@ class _Resolver:
             else:
                 rows += [(f"{label}（{MODES[mode]}）", source) for mode, source in by_mode.items()]
         return rows
+
+
+def _shadow_shows(shadow: str, background: str) -> bool:
+    """shadow 是 _Resolver.shadow 的結果；底色相同、全透明或完全被元件蓋住時看不見。"""
+    if shadow == "none":
+        return False
+    *lengths, colour = shadow.split(" ", 3)
+    shown, alpha = _colour(colour)
+    return any(length != "0px" for length in lengths) and alpha > 0 and shown != background
 
 
 def _rule(values: dict) -> str:
