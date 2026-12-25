@@ -894,12 +894,11 @@ def test_invisible_edges_on_the_page_and_in_notices(name, background, place):
     assert len(found) == 1 and place in found[0] and "卡片" not in found[0]
 
 
-@pytest.mark.parametrize("shadow, visible", [
-    ("0 2px #777777", True), ("0 0 4px rgba(0, 0, 0, 0.3)", True), ("none", False),
-    ("0 0 0 #000000", False), ("0 2px 4px rgba(0, 0, 0, 0)", False), ("2px 2px #ffffff", False),
-])
-def test_a_visible_shadow_is_an_edge_for_buttons(shadow, visible):
-    assert bool(edge_warnings(with_component("button", borderWidth="0", shadow=shadow))) != visible
+def test_a_shadow_is_not_an_edge():
+    """展開鈕與放大畫面的按鈕沒有陰影，只靠陰影時看不出範圍。"""
+    found = edge_warnings(with_component("button", borderWidth="0", shadow="0 2px 6px #000000"))
+    assert len(found) == 1 and "陰影" in found[0]
+    assert "陰影" not in edge_warnings(with_component("input", borderWidth="0"))[0]
 
 
 def test_selected_button_without_an_edge_is_reported():

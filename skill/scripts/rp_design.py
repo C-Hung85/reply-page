@@ -744,19 +744,21 @@ class _Resolver:
             self.warn(f"{where}：{describe(['on-bg'])}和{describe(['btn-bg'])}太接近，對比只有 "
                       f"{ratio('on-bg', 'btn-bg')}，至少要 {SELECTED_CONTRAST}:1 才看得出選了哪一個")
 
-    def check_edges(self, colours: dict, shadows: dict, where: str):
-        """按鈕與欄位的底色和所在的地方相同時，要有看得見的邊框或陰影。"""
+    def check_edges(self, colours: dict, where: str):
+        """按鈕與欄位的底色和所在的地方相同時，要有看得見的邊框。
+
+        陰影不算：展開鈕與放大畫面的按鈕沒有陰影。
+        """
         for name, places in EDGES.items():
             prefix, label, properties = COMPONENTS[name]
             background = colours[f"{prefix}-bg"].value
             width, style = self.borders[prefix]
             border = width and style != "none" and colours[f"{prefix}-border"].value != background
-            if border or _shadow_shows(shadows.get(f"{prefix}-shadow", "none"), background):
-                continue
             hidden = "、".join(PLACES[place] for place in places if colours[place].value == background)
-            if hidden:
-                self.warn(f"{where}：{label}的底色和{hidden}相同，又沒有看得見的邊框{'或陰影' if 'shadow' in properties else ''}，"
-                          f"看不出範圍；請設定 components.{name} 的 borderWidth 與 borderColor，或改 backgroundColor")
+            if hidden and not border:
+                note = "（小按鈕沒有陰影，不能只靠陰影）" if "shadow" in properties else ""
+                self.warn(f"{where}：{label}的底色和{hidden}相同，又沒有看得見的邊框，看不出範圍{note}；"
+                          f"請設定 components.{name} 的 borderWidth 與 borderColor，或改 backgroundColor")
 
     def colour_css(self, colours: dict, shadows: dict, tone: str) -> dict:
         found = {"color-scheme": tone}
@@ -796,7 +798,7 @@ class _Resolver:
                 self.note(COLOUR_LABELS[var], colour.source, mode)
             where = f"{MODES[tone if fixed else mode]}模式"
             self.check_colours(colours, where)
-            self.check_edges(colours, shadows, where)
+            self.check_edges(colours, where)
             blocks.append(self.colour_css(colours, shadows, tone))
         blocks[0].update({f"--{var}": value for var, value in self.shape.items()})
 
@@ -814,15 +816,6 @@ class _Resolver:
             else:
                 rows += [(f"{label}（{MODES[mode]}）", source) for mode, source in by_mode.items()]
         return rows
-
-
-def _shadow_shows(shadow: str, background: str) -> bool:
-    """shadow 是 _Resolver.shadow 的結果；底色相同、全透明或完全被元件蓋住時看不見。"""
-    if shadow == "none":
-        return False
-    *lengths, colour = shadow.split(" ", 3)
-    shown, alpha = _colour(colour)
-    return any(length != "0px" for length in lengths) and alpha > 0 and shown != background
 
 
 def _rule(values: dict) -> str:

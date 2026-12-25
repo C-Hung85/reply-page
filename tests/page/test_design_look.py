@@ -52,6 +52,7 @@ def look(pages):
     def _look(design="", width=1280, scheme="light"):
         p = pages(design)
         p.bring_to_front()  # 背景分頁的 requestAnimationFrame 會變慢
+        leave_viewer(p)
         p.emulate_media(color_scheme=scheme)
         p.set_viewport_size({"width": width, "height": 800})
         load_images(p)
@@ -124,6 +125,7 @@ def apply(p, design):
 @pytest.fixture
 def styled(plain_page):
     plain_page.bring_to_front()
+    leave_viewer(plain_page)
     plain_page.set_viewport_size({"width": 1280, "height": 800})
     plain_page.emulate_media(color_scheme="light")
     yield lambda design: apply(plain_page, design) or plain_page
@@ -147,15 +149,33 @@ def test_every_component_property_applies(styled, name):
         assert "Georgia" in styles(p, ELEMENTS[name][0], ["font-family"])["font-family"]
 
 
-def test_card_colours_do_not_reach_buttons_and_fields(styled):
+def test_card_settings_do_not_reach_buttons_and_fields(styled):
     p = styled(component_design("card"))
     for selector in (PLAIN, f"{CARD} textarea"):
-        assert styles(p, selector, ["color", "background-color"]) == {
-            "color": "rgb(17, 17, 17)", "background-color": "rgb(255, 255, 255)"}, selector
+        wanted = {"color": "rgb(17, 17, 17)", "background-color": "rgb(255, 255, 255)", "box-shadow": "none",
+                  "border-top-width": "1px", "border-top-style": "solid", "border-top-left-radius": "8px"}
+        assert styles(p, selector, wanted) == wanted, selector
+        assert styles(p, selector, ["border-top-color"]) != {"border-top-color": "rgb(10, 11, 12)"}
     assert styles(p, f"{CARD} .q", ["color"]) == {"color": RED}
     # 次要文字由卡片的新顏色混成：兩個相近的深色混在一起，不會是內建的灰色
     muted = styles(p, f"{CARD} .card-head", ["color"])["color"]
     assert all(int(channel) < 10 for channel in muted[4:-1].split(","))
+
+
+def test_images_sync_mark_and_text_areas_follow_their_component(styled):
+    p = styled(component_design("shot"))
+    # 一般圖片只跟著圓角，沒有邊框
+    image = {"border-top-left-radius": "7px", "border-top-width": "0px"}
+    assert styles(p, ".rp-images img", image) == image
+    sync = {"color": RED, "background-color": GREEN} | border_css("top")
+    for given, used in (("4px", "4px"), ("30px", "6px")):
+        apply(p, component_design("notice").replace('"7px"', f'"{given}"'))
+        wanted = sync | {"border-top-left-radius": used}
+        assert styles(p, ".rp-sync", wanted) == wanted
+    for given, used in (("12px", "12px"), ("9999px", "16px")):
+        apply(p, component_design("input").replace('"7px"', f'"{given}"'))
+        assert styles(p, f"{CARD} textarea", ["border-top-left-radius"]) == {"border-top-left-radius": used}
+        assert styles(p, "#rp-name", ["border-top-left-radius"]) == {"border-top-left-radius": given}
 
 
 def test_page_wide_settings_apply(styled):
@@ -218,6 +238,12 @@ def close_viewer(p):
     p.wait_for_function("!document.querySelector('#rp-viewer').open && document.body.style.position === ''")
 
 
+def leave_viewer(p):
+    """前一個測試失敗時放大畫面可能還開著；頁面是共用的，先關掉。"""
+    if p.evaluate("!!document.querySelector('#rp-viewer[open]')"):
+        close_viewer(p)
+
+
 def test_viewer_and_toggle_follow_the_button_without_its_shadow(styled):
     """工具列與展開鈕保留自己的字級，也沒有陰影。"""
     p = styled(component_design("button"))
@@ -232,6 +258,8 @@ def test_viewer_and_toggle_follow_the_button_without_its_shadow(styled):
         apply(p, component_design(name))
         assert styles(p, selector, border_css("top")) == border_css("top")
         assert styles(p, selector, ["border-top-left-radius"]) == {"border-top-left-radius": "7px"}
+        if name == "input":
+            assert styles(p, selector, ["color", "background-color"]) == {"color": RED, "background-color": GREEN}
     close_viewer(p)
 
 
@@ -378,7 +406,7 @@ ORDER = """() => [...document.querySelectorAll(".card")].map(card => {
     ":scope > *, .rp-detail > *, .rp-shot > *, .rp-ver > *, .choices button, .ask > *")];
   // 看得到的部分依上緣排序；同一列（上緣相差不到 2px）照文件順序
   return parts.map((e, i) => [e, i]).filter(([e]) => e.getClientRects().length && getComputedStyle(e).visibility === "visible"
-      && !e.matches(".rp-detail, .rp-shots, .rp-versions, .rp-ver, .choices, .choices button, .ask, .rp-sr"))
+      && !e.matches(".rp-detail, .rp-shots, .rp-versions, .rp-ver, .ask, .rp-sr"))
     .map(([e, i]) => [Math.round(e.getBoundingClientRect().top), i])
     .sort((a, b) => Math.abs(a[0] - b[0]) < 2 ? a[1] - b[1] : a[0] - b[0]).map(([, i]) => i);
 })"""

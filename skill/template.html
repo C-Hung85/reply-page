@@ -981,7 +981,7 @@ summary { cursor: pointer; min-height: 32px; padding: 4px 0; }
   }
 
   function buildCard(it) {
-    var card = el("article", { class: hasShots(it) ? "card rp-has-shots" : "card", "data-id": it.id, "data-state": "open" });
+    var card = el("article", { class: "card", "data-id": it.id, "data-state": "open" });
     var kindText = STR.kind[it.type] + " · " + it.where;
     card.appendChild(el("div", { class: "card-head" }, [
       el("span", { text: kindText }),
