@@ -97,7 +97,8 @@ def _slug(page_id: str) -> str:
     return f"{words}-{secrets.token_hex(2)}"  # 網址名稱不能和別人的重複
 
 
-_RUN = """const run=(cmd,workdir,tty)=>tools.exec_command({cmd,workdir,tty,yield_time_ms:tty?1500:30000,max_output_tokens:2000,sandbox_permissions:"require_escalated",justification:"執行回覆頁的 Sites 步驟（只動這一頁自己的私人網站）？"});
+_RUN = """// @exec: {"yield_time_ms":120000}
+const run=(cmd,workdir,tty)=>tools.exec_command({cmd,workdir,tty,yield_time_ms:tty?1500:30000,max_output_tokens:2000,sandbox_permissions:"require_escalated",justification:"執行回覆頁的 Sites 步驟（只動這一頁自己的私人網站）？"});
 """
 
 _CREATE = """const made=await tools.mcp__codex_apps__sites_create_site({slug:%(slug)s,title:%(title)s,creation_intent:"user_requested"});

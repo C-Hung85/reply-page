@@ -63,13 +63,13 @@ def add_shots(page_dir, item_id, labels=("手機",), before=True, size=(4, 4)):
     items_path.write_text(json.dumps(data, ensure_ascii=False, indent=2), encoding="utf-8")
 
 
-SKILL = Path(__file__).resolve().parent.parent / "skill" / "SKILL.md"
+GUIDE = Path(__file__).resolve().parent.parent / "skill" / "references" / "shots.md"
 
 
 def _documented(verb: str) -> str:
-    """SKILL.md 裡在 after worktree 執行的那一行 git 指令（去掉 git -C 與註解）。"""
+    """shots.md 裡在 after worktree 執行的那一行 git 指令（去掉 git -C 與註解）。"""
     prefix = "git -C <暫存>/after "
-    lines = [line for line in SKILL.read_text(encoding="utf-8").splitlines()
+    lines = [line for line in GUIDE.read_text(encoding="utf-8").splitlines()
              if line.startswith(f"{prefix}{verb} ")]
     assert len(lines) == 1, (verb, lines)
     return lines[0][len(prefix):].split("#")[0].strip()
@@ -80,7 +80,7 @@ def _run_git(worktree, args: list) -> None:
 
 
 def documented_patch(worktree, patch) -> None:
-    """照 SKILL.md 把 worktree 的修改存成修改檔。"""
+    """照 shots.md 把 worktree 的修改存成修改檔。"""
     _run_git(worktree, _documented("add").split())
     diff, output = _documented("diff").split("--output=")
     assert output.endswith(".patch"), output
@@ -88,6 +88,6 @@ def documented_patch(worktree, patch) -> None:
 
 
 def documented_restore(worktree, patch) -> None:
-    """照 SKILL.md 還原 worktree。"""
+    """照 shots.md 還原 worktree。"""
     _run_git(worktree, [*_documented("apply").split(" <")[0].split(), patch])
     _run_git(worktree, _documented("reset").split())

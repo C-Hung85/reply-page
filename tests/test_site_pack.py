@@ -175,3 +175,12 @@ def test_pull_failure_writes_nothing(tmp_path):
         server.shutdown()
     assert r.returncode == 1 and seen == ["Bearer secret-token"]
     assert not (tmp_path / "out.jsonl").exists() and "secret-token" not in r.stdout + r.stderr
+
+
+def test_steps_wait_in_one_call(page, plugin):
+    """第一行是 exec 工具的等待設定：整段一次等完，不用模型一再查詢。"""
+    pack(page)
+    for code in (steps(page, plugin, windows=True), pull_steps("appgprj_x1", "https://x.example", 1, page, True)):
+        first = code.splitlines()[0]
+        assert first.startswith("// @exec: ")
+        assert json.loads(first.removeprefix("// @exec: "))["yield_time_ms"] == 120000
