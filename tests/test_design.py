@@ -8,7 +8,7 @@ import pytest
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "skill" / "scripts"))
 
 from rp_design import (  # noqa: E402
-    COMPONENTS, RANGES, DesignError, contrast, parse_design, resolve_design)
+    COMPONENTS, RANGES, Colour, DesignError, _mix, contrast, parse_design, resolve_design)
 
 BASIC = ('---\nname: "A # b"\ncolors:\n  primary: "#1a5fb4"  # 主色\n'
          '  "on-primary": \'#fff\'\n---\n# 內文\n')
@@ -772,8 +772,7 @@ def test_line_height_exactly_on_a_limit_has_no_warning():
 
 
 def test_mixing_rounds_exact_halves_up():
-    found = light({"colors": {"background": "#60f0ac", "on-background": "#06711c"}})
-    assert found["page-muted"] == "#269d4e"
+    assert mixed("#06711c", "#60f0ac", 65) == "#269d4e"
 
 
 def nested(levels):
@@ -811,3 +810,39 @@ def test_same_card_colour_keeps_the_secondary_text():
     colors = {"surface": "#ffffff", "on-surface": "#000000", "on-surface-variant": "#333333"}
     for card in ({"backgroundColor": "#fff"}, {"textColor": "black"}):
         assert light({"colors": colors, "components": {"card": card}})["card-muted"] == "#333333"
+
+
+def mixed(front, back, percent):
+    return _mix(Colour(front, ""), Colour(back, ""), percent).value
+
+
+@pytest.mark.parametrize("front, back, expected", [
+    ("#000000", "#ffffff", 65),
+    ("#3b2f24", "#f4ecdc", 70),
+    ("#666666", "#ffffff", 90),
+    ("#767676", "#ffffff", 100),
+    ("#9aa5b1", "#1e2227", 80),
+])
+def test_derived_secondary_text_is_raised_until_readable(front, back, expected):
+    page = resolve_design({"colors": {"background": back, "on-surface": front}})
+    card = resolve_design({"colors": {"background": "#ffffff", "on-surface": "#000000"},
+                           "components": {"card": {"textColor": front, "backgroundColor": back}}})
+    found = css_vars(page, "light")
+    for colour in (found["page-muted"], found["surface-muted"], found["card-muted"],
+                   css_vars(card, "light")["card-muted"]):
+        assert colour == mixed(front, back, expected)
+    assert contrast(mixed(front, back, expected), back) >= 4.5
+    assert expected == 65 or contrast(mixed(front, back, expected - 5), back) < 4.5
+    assert not any("次要文字" in w for w in page.warnings + card.warnings)
+
+
+def test_secondary_text_warns_when_even_full_strength_is_too_low():
+    design = resolve_design({"colors": {"background": "#ffffff", "on-surface": "#888888"}})
+    assert css_vars(design, "light")["page-muted"] == "#888888"
+    assert any("頁面的次要文字顏色" in w for w in design.warnings)
+
+
+def test_written_secondary_text_is_not_adjusted():
+    design = resolve_design({"colors": {"background": "#ffffff", "on-surface-variant": "#999999"}})
+    assert css_vars(design, "light")["page-muted"] == "#999999"
+    assert any("頁面的次要文字顏色" in w for w in design.warnings)

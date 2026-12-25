@@ -90,8 +90,8 @@
 | 卡片底色 | `surface-container`、`surface` | 頁面底色 |
 | 頁面文字 | `on-background`、`on-surface` | 黑或白，取和頁面底色對比較高的 |
 | 卡片文字 | `on-surface`、`on-background` | 黑或白，取和卡片底色對比較高的 |
-| 頁面次要文字 | `on-surface-variant` | 頁面文字 65% 混頁面底色 |
-| 卡片次要文字 | `on-surface-variant` | 卡片文字 65% 混卡片底色 |
+| 頁面次要文字 | `on-surface-variant` | 頁面文字 65% 混頁面底色；對比不到 4.5:1 時逐步提高比例 |
+| 卡片次要文字 | `on-surface-variant` | 卡片文字 65% 混卡片底色；同上 |
 | 分隔線與邊框 | `outline` | 卡片文字 20% 混卡片底色 |
 | 強調色 | `primary` | 內建 |
 | 強調色上的文字 | `on-primary` | 黑或白，取對比較高的 |

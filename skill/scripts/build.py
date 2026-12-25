@@ -87,11 +87,13 @@ def _check_snapshot_hashes(snap_dir: Path, new: dict, rnd: int) -> None:
         raise BuildError([f"第 {rnd} 輪快照的項目指紋與目前不同（例如本機圖片被換掉）；{hint}"])
 
 
-def _find_design(page_dir: Path, design: Path | str | None) -> tuple[Path | None, str]:
-    """(要用的 DESIGN.md, 給使用者看的名稱)；用內建外觀時路徑是 None。"""
+def _find_design(page_dir: Path, design: Path | str | None, warnings: list[str]) -> tuple[Path | None, str]:
+    """(要用的 DESIGN.md, 給使用者看的名稱)；用內建外觀時路徑是 None。略過的資料夾記進 warnings。"""
     if design == "none":
         return None, BUILT_IN_LOOK
     if design is not None:
+        if Path(design).is_dir():
+            raise BuildError([f"--design 指定的不是檔案，是資料夾：{design}"])
         if not Path(design).is_file():
             raise BuildError([f"--design 指定的檔案不存在：{design}"])
         return Path(design), str(design)
@@ -99,6 +101,8 @@ def _find_design(page_dir: Path, design: Path | str | None) -> tuple[Path | None
                        (SKILL_DESIGN, "skill 資料夾的 DESIGN.md")):
         if path.is_file():
             return path, name
+        if path.is_dir():
+            warnings.append(f"{name} 是資料夾，不是檔案，已略過")
     return None, BUILT_IN_LOOK
 
 
@@ -125,14 +129,17 @@ def _comparable(path: Path | None) -> bytes | None:
         return b""
 
 
-def _page_scheme(html: bytes) -> str | None:
-    """已產生的頁面是跟著系統還是固定深淺，由頁面裡的外觀樣式判斷；看不出來時是 None。"""
+def _page_style(html: bytes) -> bytes:
+    """已產生的頁面裡的外觀樣式；內建外觀（包括沒有外觀槽的舊頁面）是空的。"""
     style = re.search(rb'<style id="rp-design">(.*?)</style>', html, re.S)
-    if not style:
-        return None
-    if b"@media (prefers-color-scheme: dark)" in style[1]:
+    return style[1].replace(DESIGN_SLOT.encode("ascii"), b"").strip() if style else b""
+
+
+def _style_scheme(style: bytes) -> str | None:
+    """外觀樣式是跟著系統還是固定深淺；看不出來時是 None。"""
+    if b"@media (prefers-color-scheme: dark)" in style:
         return "auto"
-    fixed = re.search(rb"color-scheme: (light|dark);", style[1])
+    fixed = re.search(rb"color-scheme: (light|dark);", style)
     return fixed[1].decode("ascii") if fixed else None
 
 
@@ -205,7 +212,7 @@ def build_page(page_dir: Path, items_path: Path | None = None, out: Path | None 
         warnings.append(PRIVACY)
 
     hashes = {i["id"]: i["hash"] for i in page_data["items"]}
-    design_path, design_name = _find_design(page_dir, design)
+    design_path, design_name = _find_design(page_dir, design, warnings)
     snap_design = snap_dir / "DESIGN.md"
     raw_design = None
     if snap_exists and not preview:
@@ -213,33 +220,37 @@ def build_page(page_dir: Path, items_path: Path | None = None, out: Path | None 
         _check_snapshot_hashes(snap_dir, hashes, rnd)
         html = (snap_dir / "review.html").read_bytes()
         # 目前的 DESIGN.md 只比對、不解析：寫到一半的新設計不影響已發出的頁面
-        if _comparable(design_path) != _comparable(snap_design):
+        style, kept = _page_style(html), snap_design.is_file()
+        if _comparable(design_path) != _comparable(snap_design) or (style and not kept):
             warnings.append("這一輪已經建置過，外觀沿用當時的；新的外觀從下一輪開始")
-        design_used = snap_design.is_file()
-        design_lines = [_design_line(f"這一輪快照的 DESIGN.md（rounds/r{rnd}/DESIGN.md）", _page_scheme(html))
-                        if design_used else _design_line(BUILT_IN_LOOK, "auto")]
+        name = f"rounds/r{rnd}/DESIGN.md"
+        if kept:
+            line = _design_line(f"這一輪快照的 DESIGN.md（{name}）", _style_scheme(style))
+        elif style:
+            line = _design_line(f"這一輪發出時的外觀（快照的 {name} 遺失，頁面不變）", _style_scheme(style))
+        else:
+            line = _design_line(BUILT_IN_LOOK, "auto")
+        design_lines = [line]
     else:
         template = TEMPLATE.read_text(encoding="utf-8")
         if SLOT not in template or DESIGN_SLOT not in template:
             raise BuildError(["template.html 缺少資料槽或外觀槽"])
-        css, scheme, design_used = "", "auto", design_path is not None
+        css, scheme = "", "auto"
         design_lines = []
-        if design_used:
+        if design_path:
             raw_design, look = _load_design(design_path, design_name)
             css, scheme = look.css, look.scheme
             warnings += look.warnings
             if preview:
                 design_lines = _preview_lines(look)
         design_lines.insert(0, _design_line(design_name, scheme))
-        payload = json.dumps(page_data, ensure_ascii=False).replace("<", "\\u003c")
-        # 先放外觀、最後放資料：題目文字裡的外觀槽字樣才會原樣保留
-        html = template.replace(DESIGN_SLOT, css, 1).replace(SLOT, payload, 1).encode("utf-8")
-
-    if design is None and design_path is None and not design_used:
-        project = _project_design(page_dir)
+        project = _project_design(page_dir) if design is None and design_path is None else None
         if project:
             warnings.append(f"專案根目錄有 {project}，沒有自動套用；要用就複製到頁面資料夾，"
                             "確定用內建外觀就加 --design none")
+        payload = json.dumps(page_data, ensure_ascii=False).replace("<", "\\u003c")
+        # 先放外觀、最後放資料：題目文字裡的外觀槽字樣才會原樣保留
+        html = template.replace(DESIGN_SLOT, css, 1).replace(SLOT, payload, 1).encode("utf-8")
 
     if len(html) > HARD_LIMIT:
         raise BuildError([f"頁面大小 {len(html) / MiB:.1f} MiB 超過 {HARD_LIMIT / MiB:g} MiB 上限；請分頁"])

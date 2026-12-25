@@ -144,8 +144,8 @@ PALETTE = {  # 變數: (colors 的名稱, 都沒有時的算法；None 是內建
     "surface": (("surface-container", "surface"), lambda c: c["bg"]),
     "page-fg": (("on-background", "on-surface"), lambda c: _ink(c["bg"])),
     "surface-fg": (("on-surface", "on-background"), lambda c: _ink(c["surface"])),
-    "page-muted": (("on-surface-variant",), lambda c: _mix(c["page-fg"], c["bg"], 65)),
-    "surface-muted": (("on-surface-variant",), lambda c: _mix(c["surface-fg"], c["surface"], 65)),
+    "page-muted": (("on-surface-variant",), lambda c: _muted(c["page-fg"], c["bg"])),
+    "surface-muted": (("on-surface-variant",), lambda c: _muted(c["surface-fg"], c["surface"])),
     "line": (("outline",), lambda c: _mix(c["surface-fg"], c["surface"], 20)),
     "accent": (("primary",), None),
     "accent-fg": (("on-primary",), lambda c: _ink(c["accent"])),
@@ -339,6 +339,15 @@ def _mix(front: Colour, back: Colour, percent: int) -> Colour:
     """front 占 percent%，其餘是 back；sRGB 各通道線性內插，用整數算，剛好一半時進位。"""
     pairs = zip(_rgb(front.value), _rgb(back.value))
     return Colour(_hex((f * percent + b * (100 - percent) + 50) // 100 for f, b in pairs), DERIVED)
+
+
+def _muted(text: Colour, background: Colour) -> Colour:
+    """次要文字：文字占 65%，和底色的對比不到門檻時每次多 5%，最多 100%。"""
+    for percent in range(65, 101, 5):
+        colour = _mix(text, background, percent)
+        if contrast(colour.value, background.value) >= TEXT_CONTRAST:
+            break
+    return colour
 
 
 def _font_stack(text: str) -> str:
@@ -641,7 +650,7 @@ class _Resolver:
                for own, page in (("card-fg", "surface-fg"), ("card-bg", "surface"))):
             colours["card-muted"] = colours["surface-muted"]
         else:
-            colours["card-muted"] = _mix(colours["card-fg"], colours["card-bg"], 65)
+            colours["card-muted"] = _muted(colours["card-fg"], colours["card-bg"])
         styled = any(colour.source != BUILT_IN for colour in colours.values())
         for var, (follows, default) in HEADER_CONTROLS.items():
             colours[var] = colours[follows if styled else default]

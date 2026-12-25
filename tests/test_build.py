@@ -469,3 +469,69 @@ def test_cli_design_and_preview(tmp_page, tmp_path):
     assert run("--preview", "-o", tmp_path / "x.html").returncode == 1
     r = run("--design", "none")
     assert r.returncode == 0 and "內建外觀" in r.stdout and (tmp_page / "review.html").is_file()
+
+
+def test_missing_snapshot_design_is_not_called_built_in(tmp_page):
+    """快照的 DESIGN.md 被刪掉，但發出的頁面有外觀設定。"""
+    write_design(tmp_page / "DESIGN.md")
+    first = build_page(tmp_page)
+    page = first.html_path.read_bytes()
+    (first.snapshot_dir / "DESIGN.md").unlink()
+    for design in (None, "none"):
+        r = build_page(tmp_page, design=design)
+        line, = r.design_lines
+        assert "內建外觀" not in line and "遺失" in line and "固定深色" in line
+        assert len([w for w in r.warnings if NEXT_ROUND in w]) == 1
+        assert r.html_path.read_bytes() == page
+        assert not (r.snapshot_dir / "DESIGN.md").exists()
+
+
+@pytest.mark.parametrize("style", ["", '<style id="rp-design">/*__RP_DESIGN__*/</style>',
+                                   '<style id="rp-design"> \n</style>'])
+def test_old_snapshot_page_without_design_is_built_in(tmp_page, style):
+    r = build_page(tmp_page)
+    snap = r.snapshot_dir / "review.html"
+    snap.write_bytes(snap.read_bytes().replace(b'<style id="rp-design"></style>', style.encode("utf-8")))
+    r = build_page(tmp_page)
+    assert "內建外觀" in r.design_lines[0]
+    assert not any(NEXT_ROUND in w for w in r.warnings)
+
+
+def test_no_project_hint_when_the_snapshot_is_reused(tmp_page):
+    (tmp_page.parent / ".git").mkdir()
+    write_design(tmp_page.parent / "DESIGN.md")
+
+    def hinted(**options):
+        return any("專案根目錄" in w for w in build_page(tmp_page, **options).warnings)
+
+    assert hinted()
+    assert not hinted()
+    assert hinted(preview=True)
+
+
+def test_given_design_folder_is_not_a_file(tmp_page, tmp_path):
+    with pytest.raises(BuildError, match="不是檔案"):
+        build_page(tmp_page, design=tmp_path)
+    with pytest.raises(BuildError, match="不存在"):
+        build_page(tmp_page, design=tmp_path / "missing.md")
+
+
+def test_folder_named_design_is_skipped_with_a_warning(tmp_page, tmp_path, monkeypatch):
+    import build
+    personal = tmp_path / "skill" / "DESIGN.md"
+    monkeypatch.setattr(build, "SKILL_DESIGN", personal)
+    (tmp_page / "DESIGN.md").mkdir()
+
+    def look(**options):
+        r = build_page(tmp_page, preview=True, **options)
+        return r.design_lines[0], [w for w in r.warnings if "是資料夾" in w]
+
+    write_design(personal)
+    line, warnings = look()
+    assert "skill 資料夾的 DESIGN.md" in line
+    assert len(warnings) == 1 and "頁面資料夾的 DESIGN.md" in warnings[0]
+    personal.unlink()
+    personal.mkdir()
+    line, warnings = look()
+    assert "內建外觀" in line and len(warnings) == 2
+    assert look(design="none")[1] == []
