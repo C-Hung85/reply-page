@@ -1,6 +1,6 @@
 ---
 name: reply-page
-description: 把一批要人核准、選方向或補資料的事項做成一頁「回覆頁」（reply page / sign-off page），可雙擊離線填寫，或依平台發布到線上（Claude Artifact、Codex 的 ChatGPT Sites、Antigravity 的 HTML Artifact），再由腳本讀回、合併成決定紀錄。Use when an agent has a batch of items for a person (or several people) to approve, choose between, or supply material for — rewritten sentences, proposal directions, image links, sources, before/after screenshots of web page changes — especially about 5+ items, items that need evidence or images, or a respondent on a phone / away from the repo; also when the user asks for a reply page, review page, sign-off page or 回覆頁. Do NOT use for 1–4 simple questions (ask them directly in the chat) or for long-form text edits (use a document with comments).
+description: 把一批要人核准、選方向或補資料的事項做成一頁「回覆頁」（reply page / sign-off page），可雙擊離線填寫，或依平台用 Claude Artifact、Codex 的 ChatGPT Sites、Antigravity 的 HTML Artifact 填寫，再由腳本讀回、合併成決定紀錄。Use when an agent has a batch of items for a person (or several people) to approve, choose between, or supply material for — rewritten sentences, proposal directions, image links, sources, before/after screenshots of web page changes — especially about 5+ items, items that need evidence or images, or a respondent on a phone / away from the repo; also when the user asks for a reply page, review page, sign-off page or 回覆頁. Do NOT use for 1–4 simple questions (ask them directly in the chat) or for long-form text edits (use a document with comments).
 ---
 
 # 回覆頁（reply-page）
@@ -75,14 +75,14 @@ decisions-r<n>.md/.json  merge 產生的決定紀錄
 
 ## 交付方式
 
-沒有特別需求就用**本機檔**：不用帳號、最快、最省 token。使用者要在手機上填，或不想把回覆貼回來時，才用線上方式，而且只讀自己平台的那一份說明。
+**本機檔**每個平台都能用：不用帳號、最快、最省 token。Codex、Antigravity 與其他 agent 沒有特別需求就用它；Claude 照使用者方便，兩種都可以。只讀自己平台的那一份說明。
 
-| 你是 | 預設 | 使用者要線上填時讀 |
-|---|---|---|
-| Claude | 本機檔或私人 Artifact | [references/claude-artifact.md](references/claude-artifact.md) |
-| Codex | 本機檔 | [references/codex-sites.md](references/codex-sites.md)（ChatGPT Sites） |
-| Antigravity | 本機檔 | [references/antigravity.md](references/antigravity.md)（HTML Artifact，填完複製貼回） |
-| 其他 | 本機檔 | 沒有 |
+| 你是 | 預設 | 另一種 | 什麼時候用 |
+|---|---|---|---|
+| Claude | 本機檔或私人 Artifact | 私人 Artifact：[references/claude-artifact.md](references/claude-artifact.md) | 要在手機填，或不想貼回回覆 |
+| Codex | 本機檔 | ChatGPT Sites：[references/codex-sites.md](references/codex-sites.md) | 要在手機填，或不想貼回回覆 |
+| Antigravity | 本機檔 | HTML Artifact：[references/antigravity.md](references/antigravity.md) | 想直接在 Antigravity 裡填；填完仍要複製貼回 |
+| 其他 | 本機檔 | 沒有 | |
 
 - **本機檔**：把 `review.html` 交給填寫者（直接傳送或 commit 進 repo）。對方雙擊開啟、輸入姓名、填寫、按「下載回覆檔」；下載不保證存好，也可以按「複製全文」貼回來，貼回的文字存成 `.json` 再交給 `readback`。沒填姓名時頁面不讓下載、複製或顯示全文。
 - `build` 印「只能用本機檔案」，或沒有上表說的工具時，只能用本機檔。

@@ -57,7 +57,7 @@ export default {
       try { data = JSON.parse(new TextDecoder().decode(raw)); } catch { return json({ error: "bad json" }, 400); }
       if (!data || typeof data !== "object" || Array.isArray(data)) return json({ error: "bad data" }, 400);
       data.respondent_id = me;
-      if (typeof data.by !== "string" || !data.by.trim()) data.by = viewerName(request);
+      data.account_name = viewerName(request);  // 和填寫者自己輸入的 by 分開，讀回時才決定要不要用
       await env.DB.prepare(
         "INSERT INTO replies (round, id, data, updated_at) VALUES (?, ?, ?, ?) " +
         "ON CONFLICT(round, id) DO UPDATE SET data = excluded.data, updated_at = excluded.updated_at"

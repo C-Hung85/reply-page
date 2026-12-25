@@ -49,6 +49,11 @@ def test_hub_guide_is_short_and_only_read_on_request():
         assert f.name == "hosting-hub.md" or not re.search(r"hub\b", f.read_text(encoding="utf-8").lower().replace("github", "")), f.name
 
 
+def test_antigravity_artifact_is_marked_unconfirmed():
+    """使用者在畫面上確認過之後，連同說明一起拿掉。"""
+    assert "尚未在畫面上確認" in (REFERENCES / "antigravity.md").read_text(encoding="utf-8")
+
+
 def test_antigravity_is_never_shortened():
     for f in [SKILL, *REFERENCES.glob("*.md"), ROOT / "README.md", ROOT / "AGENTS.md"]:
         text = f.read_text(encoding="utf-8")

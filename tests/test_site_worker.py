@@ -61,15 +61,15 @@ def test_worker_me_hides_platform_id(site):
     assert json.loads(site.request("GET", "/api/me")[1]) == {"id": ""}
 
 
-@pytest.mark.parametrize("by, who, expected", [
+@pytest.mark.parametrize("by, who, account", [
     ("", {"name": "王小明"}, "王小明"),
-    ("  ", {"name": "王小明"}, "王小明"),
-    ("小明", {"name": "王小明"}, "小明"),
+    ("小明", {"name": "王小明"}, "王小明"),
     ("", {"email": "someone@example.com"}, ""),
 ])
-def test_worker_fills_blank_name(site, by, who, expected):
-    assert site.put("a-1", "u1", {**BODY, "by": by}, **who) == 200
-    assert _docs(site)[0]["data"]["by"] == expected
+def test_worker_keeps_typed_and_account_names_apart(site, by, who, account):
+    assert site.put("a-1", "u1", {**BODY, "by": by, "account_name": "假的"}, **who) == 200
+    data = _docs(site)[0]["data"]
+    assert (data["by"], data["account_name"]) == (by, account)
 
 
 def test_worker_export_feeds_readback(site, tmp_page, tmp_path):

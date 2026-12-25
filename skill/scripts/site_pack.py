@@ -7,6 +7,7 @@ import secrets
 import shlex
 import shutil
 import stat
+import subprocess
 import sys
 import tempfile
 from pathlib import Path
@@ -32,15 +33,29 @@ def load_site(page_dir: Path) -> dict:
         site = json.loads(path.read_text(encoding="utf-8-sig"))
     except ValueError as e:
         raise SiteError(f"讀不了 {path}：{e}")
-    if not isinstance(site, dict) or not isinstance(site.get("project_id"), str):
-        raise SiteError(f"{path} 沒有 project_id")
+    # 內容會進到指令裡，而這個檔在共用的 repo 中：只接受固定的樣式
+    if not isinstance(site, dict) or not re.fullmatch(r"[A-Za-z0-9_-]+", str(site.get("project_id") or "")):
+        raise SiteError(f"{path} 的 project_id 不正確")
+    if "url" in site and not re.fullmatch(r"https://[A-Za-z0-9.-]+/?", str(site["url"])):
+        raise SiteError(f"{path} 的 url 不正確")
     return site
+
+
+def _has_history(folder: Path) -> bool:
+    """folder 自己是至少有一個 commit 的 git repo。"""
+    if not (folder / ".git").exists():
+        return False
+    try:
+        return subprocess.run(["git", "-C", str(folder), "rev-parse", "--verify", "-q", "HEAD"],
+                              capture_output=True).returncode == 0
+    except FileNotFoundError:
+        raise SiteError("需要 git")
 
 
 def checkout_dir(page_dir: Path) -> Path:
     base = page_dir / ".site" / "checkout"
     reopened = base / ".sites-checkout"  # 官方工具在空資料夾取回專案時放這裡
-    return reopened if (reopened / ".git").exists() else base
+    return reopened if _has_history(reopened) else base
 
 
 def _remove(path: Path) -> None:
@@ -101,6 +116,15 @@ def _self(page_dir: Path) -> list:
     return ["uv", "run", "--no-project", "python", "-I", Path(__file__).resolve(), page_dir.resolve()]
 
 
+def _page_info(page_dir: Path) -> dict:
+    """review.html 內嵌資料的 page 欄位。"""
+    found = re.search(r'<script id="rp-data" type="application/json">(.*?)</script>',
+                      (page_dir / "review.html").read_text(encoding="utf-8"), re.S)
+    if not found:
+        raise SiteError("review.html 不是 build.py 產生的頁面")
+    return json.loads(found[1])["page"]
+
+
 def _slug(page_id: str) -> str:
     words = "-".join(re.findall(r"[a-z0-9]+", page_id.lower()))[:40].strip("-")
     if not words[:1].isalpha():
@@ -112,11 +136,17 @@ _RUN = """// @exec: {"yield_time_ms":120000}
 const run=(cmd,workdir,tty)=>tools.exec_command({cmd,workdir,tty,yield_time_ms:tty?1500:30000,max_output_tokens:2000,sandbox_permissions:"require_escalated",justification:"執行回覆頁的 Sites 步驟（只動這一頁自己的私人網站）？"});
 """
 
+_SAVE = """const keep=async(option)=>{
+let r=await run(save+option,work,false),out=r.output;
+for(let i=0;r.session_id&&i<12;i++){r=await tools.write_stdin({session_id:r.session_id,chars:"",yield_time_ms:10000,max_output_tokens:2000});out+=r.output;}
+return r.exit_code===0?"":"沒有存進 site.json："+out+"\\n先執行這一行，成功後重新執行 site_pack.py 取得新步驟；不要重跑這一段：\\n"+save+option;};
+"""
+
 _CREATE = """const made=await tools.mcp__codex_apps__sites_create_site({slug:%(slug)s,title:%(title)s,creation_intent:"user_requested"});
 const id=made.structuredContent?.id;
 if(!/^[\\w-]+$/.test(id||"")){text("建站失敗："+(made.structuredContent?"沒有 id":JSON.stringify(made.content)));exit();}
-const kept=await run(%(save)s+" --project-id "+id,work,false);
-if(kept.exit_code!==0){text("已建站 "+id+"，但沒存進 site.json："+kept.output);exit();}
+const lost=await keep(" --project-id "+id);
+if(lost){text("已建站 "+id+"，但"+lost);exit();}
 """
 
 _FLOW = """const credential=(await tools.mcp__codex_apps__sites_create_source_repository_write_credential({project_id:id})).structuredContent;
@@ -127,6 +157,7 @@ let o=await tools.write_stdin({session_id:p.session_id,chars:JSON.stringify(%(pa
 let out=o.output;
 for(let i=0;o.session_id&&i<20;i++){o=await tools.write_stdin({session_id:p.session_id,chars:"",yield_time_ms:10000,max_output_tokens:4000});out+=o.output;}
 const sha=(out.match(/"commit_sha":"([0-9a-f]{40})"/)||[])[1];
+if(!sha&&out.includes("requires an empty checkout")){text(await keep(" --pushed")||"遠端已經有網站專案，請再執行一次 site_pack.py 取回");exit();}
 if(!sha){text(out.slice(-1500));exit();}
 """
 
@@ -135,8 +166,8 @@ if(!d.structuredContent){text(JSON.stringify(d.content));exit();}
 d=d.structuredContent;
 const dep=d.id;
 for(let i=0;i<20&&["pending","building","publishing"].includes(d.status);i++){await new Promise(r=>setTimeout(r,3000));d=(await tools.mcp__codex_apps__sites_get_deployment_status({project_id:id,deployment_id:dep})).structuredContent;}
-if(d.status==="succeeded"&&/^https:[^'"\\s]+$/.test(d.url||""))await run(%(save)s+" --url "+d.url,work,false);
 text(JSON.stringify({status:d.status,url:d.url,failure:d.failure_message}));
+if(d.status==="succeeded"){const lost=/^https:\\/\\/[A-Za-z0-9.-]+\\/?$/.test(d.url||"")?await keep(" --url "+d.url):"網址格式不符，沒有記錄";if(lost)text("已發布（succeeded），但"+lost);}
 """
 
 
@@ -144,9 +175,8 @@ def steps(page_dir: Path, plugin_root: Path, windows: bool) -> str:
     """發布這一頁要執行的一格。pack() 之後呼叫。"""
     site = load_site(page_dir)
     work = checkout_dir(page_dir)
-    save = _js(_command(_self(page_dir), windows))
-    # 換過電腦或刪過 .site：官方工具要先在空資料夾取回原本的 git 歷史
-    reopen = bool(site.get("url")) and not (work / ".git").exists()
+    # 換過電腦、刪過 .site 或上次取回中斷：官方工具要先在空資料夾取回原本的 git 歷史
+    reopen = bool(site.get("url") or site.get("pushed")) and not _has_history(work)
     if reopen and work.exists():
         _remove(work)
     work.mkdir(parents=True, exist_ok=True)
@@ -154,45 +184,51 @@ def steps(page_dir: Path, plugin_root: Path, windows: bool) -> str:
     flow = _command(["node", plugin_root / "scripts" / "site-workflow.mjs", "--project-id"], windows) + " "
     if windows:  # PATH 上的 GNU tar 會把 C: 當成遠端主機
         flow = "$env:TAR_OPTIONS='--force-local'; " + flow
-    code = _RUN + f"const work={_js(str(work.resolve()))};\n"
+    code = (_RUN + f"const work={_js(str(work.resolve()))};\nconst save={_js(_command(_self(page_dir), windows))};\n"
+            + _SAVE)
     if site:
         code += f"const id={_js(site['project_id'])};\n"
     else:
-        page = json.loads((page_dir / "items.json").read_text(encoding="utf-8-sig"))["page"]
-        code += _CREATE % {"slug": _js(_slug(page["id"])), "title": _js(page["title"]), "save": save}
+        page = _page_info(page_dir)
+        code += _CREATE % {"slug": _js(_slug(page["id"])), "title": _js(page["title"])}
     code += f"const flow={_js(flow)}+id;\n"
     if reopen:
         return (code + _FLOW % {"payload": "{credential}"}
                 + 'text("已取回網站專案，請再執行一次 site_pack.py 取得發布步驟");\n')
     archive = Path(tempfile.gettempdir()).resolve() / f"reply-page-{secrets.token_hex(4)}.tar.gz"
     return (code + f"const archivePath={_js(str(archive))};\n"
-            + _FLOW % {"payload": "{credential,commands:[],archivePath}"} + _DEPLOY % {"save": save})
+            + _FLOW % {"payload": "{credential,commands:[],archivePath}"} + _DEPLOY)
 
 
-def pull_steps(project_id: str, url: str, round_: int, page_dir: Path, windows: bool) -> str:
-    """把第 round_ 輪回覆存成 .site/r<n>.jsonl 的一格。"""
+def pull_steps(project_id: str, round_: int, page_dir: Path, windows: bool) -> str:
+    """把第 round_ 輪回覆存成 .site/r<n>.jsonl 的一格。權杖只送到平台回報的網址，不用 site.json 的。"""
     folder = (page_dir / ".site").resolve()
     pull = Path(__file__).resolve().parent / "site_pull.cjs"
-    cmd = _command(["node", pull, f"{url.rstrip('/')}/api/r{round_}.jsonl", folder / f"r{round_}.jsonl"], windows)
+    node = _command(["node", pull], windows)
+    out = _command([folder / f"r{round_}.jsonl"], windows)
     return (_RUN + f"""const s=(await tools.mcp__codex_apps__sites_get_site({{project_id:{_js(project_id)}}})).structuredContent;
 if(!s?.siwc_bypass_bearer_token){{text("拿不到讀取權限");exit();}}
-const p=await run({_js(cmd)},{_js(str(folder))},true);
+const live=(s.current_live_url||"").replace(/\\/$/,"");
+if(!/^https:\\/\\/[A-Za-z0-9.-]+$/.test(live)){{text("平台沒有回報可用的網址");exit();}}
+const p=await run({_js(node + " ")}+live+{_js(f"/api/r{round_}.jsonl " + out)},{_js(str(folder))},true);
 if(!p.session_id){{text(p.output);exit();}}
 const r=await tools.write_stdin({{session_id:p.session_id,chars:s.siwc_bypass_bearer_token+"\\n",yield_time_ms:20000,max_output_tokens:1000}});
 text(r.output);
 """)
 
 
-def _update(page_dir: Path, project_id: str | None, url: str | None) -> None:
+def _update(page_dir: Path, project_id: str | None, url: str | None, pushed: bool) -> None:
     site = load_site(page_dir)
     if project_id:
         if site and site["project_id"] != project_id:
             raise SiteError(f"site.json 已經記著另一個網站（{site['project_id']}），沒有改動")
         site["project_id"] = project_id
+    if not site:
+        raise SiteError("還沒有 project_id")
     if url:
-        if not site:
-            raise SiteError("還沒有 project_id，不能只存網址")
         site["url"] = url
+    if pushed:
+        site["pushed"] = True
     _write(page_dir / "site.json", json.dumps(site, indent=2) + "\n")
     pack(page_dir)
 
@@ -205,11 +241,12 @@ def main(argv=None) -> int:
     ap.add_argument("--pull", type=int, metavar="N", help="印出讀回第 N 輪的步驟")
     ap.add_argument("--project-id", help="記下網站代號（由步驟自動呼叫）")
     ap.add_argument("--url", help="記下網址（由步驟自動呼叫）")
+    ap.add_argument("--pushed", action="store_true", help="記下遠端已有網站專案（由步驟自動呼叫）")
     a = ap.parse_args(argv)
     windows = os.name == "nt"
     try:
-        if a.project_id or a.url:
-            _update(a.page_dir, a.project_id, a.url)
+        if a.project_id or a.url or a.pushed:
+            _update(a.page_dir, a.project_id, a.url, a.pushed)
             return 0
         if a.pull is not None:
             site = load_site(a.page_dir)
@@ -217,7 +254,7 @@ def main(argv=None) -> int:
                 raise SiteError("這一頁還沒發布過（site.json 沒有網址）")
             (a.page_dir / ".site").mkdir(exist_ok=True)
             _write(a.page_dir / ".site" / ".gitignore", "*\n")
-            print(pull_steps(site["project_id"], site["url"], a.pull, a.page_dir, windows))
+            print(pull_steps(site["project_id"], a.pull, a.page_dir, windows))
             after = ["uv", "run", "--no-project", "python", "-I", Path(__file__).resolve().parent / "readback.py",
                      a.page_dir, a.page_dir / ".site" / f"r{a.pull}.jsonl", "--round", a.pull]
             print("// 成功後執行：" + _command(after, windows))

@@ -75,10 +75,11 @@
 - `skill/hosting/sites/`：`worker.js`（給頁面、存回覆、匯出 JSONL）、`adapter.js`（提供 `window.claude.use`）、`drizzle/`（資料表）。
 - `skill/scripts/site_pack.py`：把 `review.html` 包成 Worker 專案，印出一格可直接執行的步驟。首次建站、重新發布、本機專案遺失時重新開啟，各印對應的步驟。
 - `skill/scripts/site_pull.cjs`：從 stdin 收權杖，把 `/api/r<n>.jsonl` 原樣存檔。
-- 專案放在 `<頁面資料夾>/.site/checkout/`，不 commit（它自己是 git repo）；`<頁面資料夾>/site.json` 記 `project_id` 與網址，要 commit。
+- 專案放在 `<頁面資料夾>/.site/checkout/`，不 commit（它自己是 git repo）；`<頁面資料夾>/site.json` 記 `project_id` 與網址，要 commit。它在共用的 repo 裡，所以內容只接受固定樣式；讀取權杖只送到平台回報的網址。
 - Site 維持 owner-private。改可見範圍或邀請他人要使用者明確同意，由使用者自己在 Sites 介面做。
 - 寫入只接受同源、已登入、文件 id 以自己代號結尾、64 KB 以內。代號是使用者 ID 的 SHA-256 前 16 個十六進位字元。
-- 沒填姓名時，伺服器用登入者的全名補上；沒有全名就留空，不用 email（回覆會進 repo）。
+- 伺服器把登入者的全名存在另一欄（`account_name`）。讀回時，這一輪從沒輸入過姓名的人才用它；沒有全名就留空，不用 email（回覆會進 repo）。
+- 查不到登入者代號時，頁面顯示連不上雲端，不假裝已經存好。
 - 頁面每 5 秒重讀一次，在背景時不讀。
 - 權杖不印出、不寫檔。
 
