@@ -19,4 +19,4 @@ uv run --no-project python -I <skill>/scripts/merge.py /path/to/work/handbook-ch
 
 要換外觀，在正式建置前把 `DESIGN.md` 放進同一個資料夾，可以先用 `<skill>/references/design.md` 裡的完整範例。
 
-欄位說明見 `SKILL.md` 的「出題寫法」與「附截圖比較」。
+欄位說明見 `SKILL.md` 的「出題寫法」與 `references/shots.md`。

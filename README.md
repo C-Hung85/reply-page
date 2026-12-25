@@ -1,6 +1,6 @@
 # reply-page
 
-Claude Code 全域 skill：把一批要人核准、選方向或補資料的事項做成一頁「回覆頁」。頁面可發布成私人 Claude Artifact，也可雙擊離線填寫、匯出；腳本負責讀回、驗證、合併成決定紀錄。網頁的版面改動可以附原版／新版（或多方案）截圖供比較，套用前會核對原始碼沒有變過。
+給 Claude Code、Codex、Antigravity 用的 skill：把一批要人核准、選方向或補資料的事項做成一頁「回覆頁」。頁面可雙擊離線填寫、匯出，也可依平台發布到線上；腳本負責讀回、驗證、合併成決定紀錄。網頁的版面改動可以附原版／新版（或多方案）截圖供比較，套用前會核對原始碼沒有變過。
 
 ## 結構
 
@@ -8,12 +8,14 @@ Claude Code 全域 skill：把一批要人核准、選方向或補資料的事�
 skill/               安裝內容
   SKILL.md           給 agent 的使用說明（流程、出題寫法、讀回後的處理）
   template.html      頁面模板（原生 JavaScript，單檔）
-  references/        design.md（DESIGN.md 可用的名稱、範圍與完整範例）
+  references/        需要時才讀的說明：各平台的交付方式、截圖比較、DESIGN.md、自架網站
+  hosting/sites/     發布到 ChatGPT Sites 用的後端
   scripts/           build.py、readback.py、merge.py、fingerprint.py、source.py（修改檔核對與套用，需要 git）
-                     與共用模組（只用標準函式庫）；shoot.py（截圖，需要 Playwright 與 Edge 或 Chrome）
+                     與共用模組（只用標準函式庫）；shoot.py（截圖，需要 Playwright 與 Edge 或 Chrome）；
+                     site_pack.py、site_pull.cjs（ChatGPT Sites 的發布與讀回）
   examples/          items.example.json、示意截圖與說明
 presets/             三份現成的 DESIGN.md，不會跟著 skill 安裝
-tools/install.py     安裝到 ~/.claude/skills/reply-page
+tools/install.py     安裝到 ~/.claude/skills 或 ~/.agents/skills
 tools/preset_shots.py 重拍 docs/screenshots/ 的外觀對照圖
 tests/               pytest；頁面測試用 Playwright 開已安裝的 Edge
 docs/                設計規格、實作計畫、截圖
@@ -29,11 +31,33 @@ uv run pytest -m "not page"   # 只跑腳本測試
 ## 安裝
 
 ```bash
-uv run --no-project python -I tools/install.py            # 安裝到 ~/.claude/skills/reply-page
-uv run --no-project python -I tools/install.py --dest DIR # 安裝到別處
+uv run --no-project python -I tools/install.py                 # Claude Code：~/.claude/skills/reply-page
+uv run --no-project python -I tools/install.py --target agents # Codex 與 Antigravity 共用：~/.agents/skills/reply-page
+uv run --no-project python -I tools/install.py --dest DIR      # 安裝到別處
 ```
 
+也可以請 agent 讀這個 repo 的 `AGENTS.md` 來安裝。
+
 目標已存在、而且其中有會被覆寫的檔案時，列出這些檔案並停止，確認後加 `--force`；目標存在但沒有重疊的檔案時直接安裝。目標中多出的檔案不會刪除，只列出。
+
+### 讓 agent 記得用
+
+Codex CLI 0.176 起，預設不把 skill 的說明列給模型看，所以不容易自動想到用它。可以每次輸入 `$reply-page`，或把下面這段加進你的 `AGENTS.md`（Codex 的全域檔是 `~/.codex/AGENTS.md`，Antigravity 是 `~/.gemini/AGENTS.md`）：
+
+```markdown
+## 回覆頁
+有 5 項以上的事要我核准、選擇或補資料，或需要看圖比較時，用 `reply-page` skill 做成一頁，不要在對話裡逐項問。1 到 4 個簡單問題直接問我。
+```
+
+## 交付方式
+
+| 平台 | 預設 | 要在手機填時 | 怎麼收回 |
+|---|---|---|---|
+| Claude | 本機檔或私人 Artifact | 私人 Artifact | 自動存檔，agent 讀回 |
+| Codex | 本機檔 | ChatGPT Sites（Plus 以上方案，只有本人看得到） | 自動存檔，agent 讀回 |
+| Antigravity | 本機檔 | HTML Artifact | 按「複製全文」貼回對話 |
+
+本機檔不需要任何帳號：雙擊 `review.html` 填寫，再下載或複製回覆交給 agent。
 
 ## 外觀（DESIGN.md）
 
@@ -43,7 +67,7 @@ uv run --no-project python -I tools/install.py --dest DIR # 安裝到別處
 |---|---|
 | 用內建外觀 | 什麼都不用做 |
 | 只有這一頁換外觀 | 告訴 agent 要用哪一份，例如「這頁用 `presets/mist/DESIGN.md`」 |
-| 以後每一頁都用同一份 | 複製到 `~/.claude/skills/reply-page/DESIGN.md`（個人預設；更新 skill 時不會被覆寫） |
+| 以後每一頁都用同一份 | 複製到安裝位置的 `DESIGN.md`，例如 `~/.claude/skills/reply-page/DESIGN.md`（個人預設；更新 skill 時不會被覆寫） |
 | 替這一頁設計新的風格 | 請 agent 設計 |
 
 某一頁自己的 `DESIGN.md` 由 agent 存在那一頁的資料夾，優先於個人預設；之後想微調就改那一份，下一輪生效。`skill/` 裡不附 `DESIGN.md`，誤放了也不會被安裝。
