@@ -425,8 +425,12 @@ def test_preview_lists_sources_and_unused_names(tmp_page):
     lines = build_page(tmp_page, preview=True).design_lines
     assert any("頁面的底色" in x and "colors.background" in x for x in lines)
     assert any("沒有用到" in x and "colors.neutral" in x for x in lines)
-    assert not any(x.rstrip().endswith("內建") for x in lines)
-    assert len(build_page(tmp_page).design_lines) == 1
+    assert not any(x.lstrip().startswith("內建") for x in lines)
+    # 同一個來源只有一列
+    [row] = [x for x in lines if "colors.background" in x]
+    assert "頁面的底色" in row and "卡片的底色" in row
+    _, unused = build_page(tmp_page).design_lines
+    assert "顏色" in unused and "colors.neutral" in unused
     assert len(build_page(tmp_page, design="none", preview=True).design_lines) == 1
 
 
@@ -439,6 +443,11 @@ def test_slot_text_in_items_survives(tmp_page):
     assert data["items"][0]["question"] == text
     assert "--bg: #101418" in design_css(r.html_path)
     assert r.html_path.read_text(encoding="utf-8").count("--bg: #101418") == 1
+
+
+def test_formal_build_only_lists_unused_colours(tmp_page):
+    write_design(tmp_page / "DESIGN.md", DARK.replace("---\n說明", "rounded:\n  xl: 20px\n---\n說明"))
+    assert len(build_page(tmp_page).design_lines) == 1
 
 
 def test_slot_text_in_design_never_reaches_the_page(tmp_page):

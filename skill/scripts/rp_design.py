@@ -141,7 +141,8 @@ BUILT_IN_COLOURS = {  # template.html 的顏色
 
 PALETTE = {  # 變數: (colors 的名稱, 都沒有時的算法；None 是內建)。後面的會用到前面的結果
     "bg": (("background", "surface"), None),
-    "surface": (("surface-container", "surface"), lambda c: c["bg"]),
+    # 頁面底色是內建時，卡片也用內建的底色
+    "surface": (("surface-container", "surface"), lambda c: c["surface" if c["bg"].source == BUILT_IN else "bg"]),
     "page-fg": (("on-background", "on-surface"), lambda c: _ink(c["bg"])),
     "surface-fg": (("on-surface", "on-background"), lambda c: _ink(c["surface"])),
     "page-muted": (("on-surface-variant",), lambda c: _muted(c["page-fg"], c["bg"])),
@@ -212,6 +213,7 @@ TEXT_PAIRS = (  # (文字, 底色)。頁首的控制項和按鈕、欄位同色�
     ("input-fg", "input-bg"), ("notice-fg", "notice-bg"), ("del-fg", "del-bg"), ("ins-fg", "ins-bg"),
 )
 TEXT_CONTRAST, SELECTED_CONTRAST = 4.5, 3
+EDGE_CONTRAST = 1.2  # 底色或邊框和所在的地方對比不到這個值，視為看不見
 EDGES = {  # 元件: 放在哪些底色上
     "button": ("card-bg", "bg", "notice-bg"),
     "button-selected": ("card-bg", "bg"),
@@ -264,6 +266,12 @@ NAMED_COLOURS = {name: "#" + code for name, code in zip(_NAMES[::2], _NAMES[1::2
 
 # 只有套用設計時才加；內建外觀的連結沿用瀏覽器的顏色。連結只出現在卡片裡
 LINK_RULE = "a { color: var(--accent); }\n"
+# 已選與一般按鈕的底色不夠分明時才加。第二行讓讀屏不念符號（按鈕本身已有選取狀態），不支援的瀏覽器用第一行
+MARK_RULE = """button[aria-pressed="true"]::before {
+  content: "✓ ";
+  content: "✓ " / "";
+}
+"""
 
 
 # ---------- 單一數值 ----------
@@ -362,6 +370,13 @@ def _muted(text: Colour, background: Colour) -> Colour:
     return colour
 
 
+def _close_fills(colours: dict) -> bool:
+    """已選與一般按鈕的底色太接近，分不出選了哪一個。兩邊都是內建時不算。"""
+    selected, plain = colours["on-bg"], colours["btn-bg"]
+    return (selected.source, plain.source) != (BUILT_IN, BUILT_IN) and (
+        contrast(selected.value, plain.value) < SELECTED_CONTRAST)
+
+
 def _font_stack(text: str) -> str:
     """字體名稱重新加上引號，備用字體接在後面或第一個通用字體之前；看不懂時 raise ValueError。"""
     names, position = [], 0
@@ -413,7 +428,9 @@ class _Resolver:
         self.used = set()
         self.following = []  # 正在追的參照：(點路徑, 模式)
         self.followed = {}  # 追過的參照: 結果
+        self.unclear = []  # 看不清楚的警告，排在其他警告前面
         self.warnings = []
+        self.marked = False  # 已選按鈕要不要加勾選符號
         self.sources = {}  # 頁面用途: {模式: 來源}；和模式無關的，模式是 None
         self.shape = {}  # 和模式無關的變數
         self.sizes = {}  # 變數前綴: 字級（px）
@@ -530,6 +547,10 @@ class _Resolver:
         if message not in self.warnings:
             self.warnings.append(message)
 
+    def warn_unclear(self, message: str):
+        if message not in self.unclear:
+            self.unclear.append(message)
+
     def note(self, label: str, source: str, mode: str | None = None):
         self.sources.setdefault(label, {})[mode] = source
 
@@ -542,18 +563,25 @@ class _Resolver:
         for section in SECTIONS:
             if not isinstance(self.at(section), (dict, type(None))):
                 raise DesignError(f"{section}：要寫成一組設定，不是一個值")
+            if section in getattr(self.tokens, "unread", ()):
+                self.warn(f"{section} 寫成清單或多行文字，沒有讀取；請改成一組「名稱: 值」")
+        unknown, unsupported = [], []
         for name, properties in (self.at("components") or {}).items():
             path = f"components.{name}"
             if not _written(properties):
                 continue
             if name not in COMPONENTS:
-                self.warn(f"{path}：回覆頁沒有這個元件，設定沒有效果")
+                unknown.append(path)
             elif not isinstance(properties, dict):
                 raise DesignError(f"{path}：要寫成一組設定，不是一個值")
             else:
-                for prop, value in properties.items():
-                    if _written(value) and prop not in COMPONENTS[name].properties:
-                        self.warn(f"{path}.{prop}：「{COMPONENTS[name].label}」不支援這個屬性，設定沒有效果")
+                unsupported += [f"{path}.{prop}" for prop, value in properties.items()
+                                if _written(value) and prop not in COMPONENTS[name].properties]
+        if unknown:
+            self.warn(f"回覆頁沒有這些元件，設定沒有效果：{'、'.join(unknown)}。可用的元件：{'、'.join(COMPONENTS)}")
+        if unsupported:
+            self.warn(f"這些元件不支援這些屬性，設定沒有效果：{'、'.join(unsupported)}。"
+                      "可用的屬性見 references/design.md 的「元件」")
 
     def text_group(self, path: str) -> str | None:
         """一組文字設定所在的點路徑；沒寫任何值時是 None。"""
@@ -664,6 +692,7 @@ class _Resolver:
 
         for (name, prop), (var, default) in COMPONENT_COLOURS.items():
             colours[var] = self.colour(f"components.{name}.{prop}", mode) or colours[default]
+        self.separate_selected(colours)
         if all(colours[own].value == colours[page].value
                for own, page in (("card-fg", "surface-fg"), ("card-bg", "surface"))):
             colours["card-muted"] = colours["surface-muted"]
@@ -675,6 +704,25 @@ class _Resolver:
         for var, (follows, default) in HEADER_CONTROLS.items():
             colours[var] = colours[follows if styled else default]
         return colours, self.shadows(mode), tone
+
+    def separate_selected(self, colours: dict):
+        """已選與一般按鈕的底色太接近時，加勾選符號，並把已選按鈕改成一般按鈕的文字色與底色對調。
+
+        設計為已選按鈕寫的值優先。寫了文字顏色、在對調後的底色上卻讀不清楚時，不對調。
+        """
+        def written(prop):
+            return self.at(f"components.button-selected.{prop}") is not None
+
+        if not _close_fills(colours):
+            return
+        self.marked = True
+        text = colours["on-fg"] if written("textColor") else colours["btn-bg"]
+        if written("backgroundColor") or (
+                written("textColor") and contrast(text.value, colours["btn-fg"].value) < TEXT_CONTRAST):
+            return
+        colours["on-bg"], colours["on-fg"] = colours["btn-fg"], text
+        if not written("borderColor"):
+            colours["on-border"] = colours["btn-bg"]
 
     def shadows(self, mode: str | None) -> dict:
         shadows = {}
@@ -724,44 +772,50 @@ class _Resolver:
         def ratio(a, b):  # 無條件捨去到小數一位，不到門檻的值才不會看起來已達標
             return f"{int(contrast(colours[a].value, colours[b].value) * 10) / 10:.1f}:1"
 
-        def border(name):
-            width, style = self.borders[name]
-            return (width, style, colours[f"{name}-border"].value) if width and style != "none" else None
-
         problems = {}  # 同一組顏色只說一次
+        swapped = (colours["on-fg"], colours["on-bg"]) == (colours["btn-bg"], colours["btn-fg"])
         for text, back in TEXT_PAIRS:
+            if text == "on-fg" and swapped:  # 對比和一般按鈕相同
+                continue
             if designed(text, back) and contrast(colours[text].value, colours[back].value) < TEXT_CONTRAST:
                 texts, backs = problems.setdefault((colours[text], colours[back]), ([], []))
                 texts.append(text)
                 backs.append(back)
         for texts, backs in problems.values():
-            self.warn(f"{where}：{describe(texts)}放在{describe(backs)}上，對比只有 {ratio(texts[0], backs[0])}，"
-                      f"文字至少要 {TEXT_CONTRAST}:1 才容易閱讀")
+            self.warn_unclear(f"{where}：{describe(texts)}放在{describe(backs)}上，"
+                              f"對比只有 {ratio(texts[0], backs[0])}，文字至少要 {TEXT_CONTRAST}:1 才容易閱讀")
 
-        same_fill = all(colours[f"on-{part}"].value == colours[f"btn-{part}"].value for part in ("fg", "bg"))
-        if same_fill and border("on") == border("btn"):
-            raise DesignError(f"{where}：已選按鈕和一般按鈕的底色、文字、邊框都相同，看不出選了哪一個；"
-                              "請改 components.button-selected 或 components.button")
-        if designed("on-bg", "btn-bg") and contrast(
-                colours["on-bg"].value, colours["btn-bg"].value) < SELECTED_CONTRAST:
-            self.warn(f"{where}：{describe(['on-bg'])}和{describe(['btn-bg'])}太接近，對比只有 "
-                      f"{ratio('on-bg', 'btn-bg')}，至少要 {SELECTED_CONTRAST}:1 才看得出選了哪一個")
+        if _close_fills(colours):
+            self.warn_unclear(f"{where}：{describe(['on-bg'])}和{describe(['btn-bg'])}太接近，對比只有 "
+                              f"{ratio('on-bg', 'btn-bg')}，至少要 {SELECTED_CONTRAST}:1 才看得出選了哪一個；"
+                              "已選的按鈕已加上勾選符號")
 
     def check_edges(self, colours: dict, where: str):
-        """按鈕與欄位的底色和所在的地方相同時，要有看得見的邊框。
+        """按鈕與欄位的底色和所在的地方幾乎相同時，要有看得見的邊框。
 
-        陰影不算：展開鈕與放大畫面的按鈕沒有陰影。
+        陰影不算：展開鈕與放大畫面的按鈕沒有陰影。由文字推算的邊框，以及內建邊框在內建底色上，都算看得見。
         """
+        def faint(var, place):
+            return contrast(colours[var].value, colours[place].value) < EDGE_CONTRAST
+
         for name, places in EDGES.items():
             prefix, label, properties = COMPONENTS[name]
-            background = colours[f"{prefix}-bg"].value
+            border = f"{prefix}-border"
             width, style = self.borders[prefix]
-            border = width and style != "none" and colours[f"{prefix}-border"].value != background
-            hidden = "、".join(PLACES[place] for place in places if colours[place].value == background)
-            if hidden and not border:
+            drawn = width and style != "none"
+
+            def outlined(place):
+                source = colours[border].source
+                return drawn and (source == DERIVED or source == colours[place].source == BUILT_IN
+                                  or not faint(border, place))
+
+            hidden = "、".join(PLACES[place] for place in places
+                              if faint(f"{prefix}-bg", place) and not outlined(place))
+            if hidden:
                 note = "（小按鈕沒有陰影，不能只靠陰影）" if "shadow" in properties else ""
-                self.warn(f"{where}：{label}的底色和{hidden}相同，又沒有看得見的邊框，看不出範圍{note}；"
-                          f"請設定 components.{name} 的 borderWidth 與 borderColor，或改 backgroundColor")
+                self.warn_unclear(
+                    f"{where}：{label}的底色和{hidden}幾乎相同，又沒有看得見的邊框，看不出範圍{note}；"
+                    f"請設定 components.{name} 的 borderWidth 與 borderColor，或改 backgroundColor")
 
     def colour_css(self, colours: dict, shadows: dict, tone: str) -> dict:
         found = {"color-scheme": tone}
@@ -775,13 +829,23 @@ class _Resolver:
         return found | {f"--{var}": value for var, value in shadows.items()}
 
     def unused(self) -> list:
-        def leaves(node, path):
+        """沒有用到的點路徑；整組都沒用到時只列那一組，但主要區塊與深淺模式仍逐項列出。"""
+        kept = {*SECTIONS, *(f"colors.{mode}" for mode in MODES)}
+
+        def visit(node, path):  # (沒用到的路徑, 是否整組都沒用到)
+            names, whole = [], True
             for key, value in node.items():
+                place = f"{path}.{key}" if path else key
                 if isinstance(value, dict):
-                    yield from leaves(value, f"{path}{key}.")
-                elif f"{path}{key}" not in self.used and (path or value is not None and key not in METADATA):
-                    yield f"{path}{key}"
-        return list(leaves(self.tokens, ""))
+                    inside, unread = visit(value, place)
+                    names += [place] if unread and place not in kept else inside
+                    whole = whole and unread
+                elif place in self.used:
+                    whole = False
+                elif path or (value is not None and key not in METADATA):
+                    names.append(place)
+            return names, whole
+        return visit(self.tokens, "")[0]
 
     def resolve(self) -> Design:
         self.check_names()
@@ -808,7 +872,8 @@ class _Resolver:
         css = _rule(blocks[0])
         if not fixed:
             css += f"@media (prefers-color-scheme: dark) {{\n{_rule(blocks[1])}}}\n"
-        return Design(css + LINK_RULE, tone if fixed else "auto", self.warnings, self.source_rows(), self.unused())
+        css += LINK_RULE + (MARK_RULE if self.marked else "")
+        return Design(css, tone if fixed else "auto", self.unclear + self.warnings, self.source_rows(), self.unused())
 
     def source_rows(self) -> list:
         """兩種模式的來源相同時合成一列。"""

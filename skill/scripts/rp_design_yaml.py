@@ -175,9 +175,17 @@ def _check_item(body: str, indent: int, number: int) -> int | None:
     return None
 
 
-def parse_design(text: str) -> dict:
+class Tokens(dict):
+    """parse_design 的結果；unread 是最上層寫成清單或多行文字、因此沒有讀取的鍵。"""
+
+    def __init__(self):
+        super().__init__()
+        self.unread = []
+
+
+def parse_design(text: str) -> Tokens:
     """開頭 YAML 的巢狀字典。純量是 str；清單、多行文字與沒寫值的鍵是 None。"""
-    root = {}
+    root = Tokens()
     stack = [(None, root)]  # (這一層的縮排, 這一層的字典)
     empty = None  # 上一個沒寫值的鍵：(所在字典, 鍵, 縮排, 疑似沒加引號的色碼行號)
     skip = None  # 正在略過的區塊：(縮排, 是否為清單)
@@ -215,6 +223,8 @@ def parse_design(text: str) -> dict:
         if _is_item(body):
             if not empty or indent < empty[2]:
                 _fail(number, "清單只能寫在沒有值的鍵下面")
+            if empty[0] is root:
+                root.unread.append(empty[1])
             empty = None
             skip = (indent, True)
             item_block = _check_item(body, indent, number)
@@ -242,9 +252,13 @@ def parse_design(text: str) -> dict:
             _fail(number, f"鍵「{key}」重複")
         if _BLOCK_RE.fullmatch(rest):
             current[key] = None
+            if current is root:
+                root.unread.append(key)
             skip = (indent, False)
             continue
         current[key] = _value(rest, number)
+        if current is root and rest.startswith("["):
+            root.unread.append(key)
         if not rest or rest.startswith("#"):
             colour = number if _HEX_COMMENT_RE.match(rest) else None
             empty = (current, key, indent, colour)

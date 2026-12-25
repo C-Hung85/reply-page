@@ -127,7 +127,7 @@ components:
 | 顏色用途 | 名稱 | 都沒寫時 |
 |---|---|---|
 | 頁面底色 | `background`、`surface` | 內建 |
-| 卡片、按鈕、欄位的底色 | `surface-container`、`surface` | 頁面底色 |
+| 卡片、按鈕、欄位的底色 | `surface-container`、`surface` | 頁面底色；頁面底色也沒寫時用內建的卡片底色 |
 | 頁面文字 | `on-background`、`on-surface` | 黑或白，取較清楚的 |
 | 卡片、按鈕、欄位的文字 | `on-surface`、`on-background` | 黑或白，取較清楚的 |
 | 頁面次要文字 | `on-surface-variant` | 由頁面文字調淡 |
@@ -191,6 +191,7 @@ components:
 | `shot` | 截圖外框 | `borderColor`、`borderWidth`、`borderStyle`、`rounded` |
 
 - `borderStyle`：`solid`、`dashed`、`dotted`、`double`、`none`。輪次標籤與提示框原本沒有邊框，要寫 `borderWidth` 才會出現。
+- 已選與一般按鈕的底色對比不到 3:1 時（例如 `button` 的底色就是強調色），已選的按鈕會加上勾選符號；沒寫 `button-selected` 的 `backgroundColor` 時，還會把一般按鈕的底色與文字顏色對調。自己寫的 `button-selected` 優先。
 - `padding`：一個長度，四邊相同。
 - `shadow`：`none`，或「水平 垂直 模糊 顏色」，例如 `"0 2px 8px rgba(0, 0, 0, 0.2)"`；模糊可省略。
 
@@ -253,6 +254,8 @@ uv run --no-project --with playwright python -I <skill>/scripts/shoot.py <暫存
 
 ## 常見訊息
 
+使用者的檔案出錯時，只改頁面資料夾裡的複本，並告訴他改了什麼；原檔不動。
+
 | 訊息 | 處理 |
 |---|---|
 | 「檔案開頭沒有 YAML 區塊」 | 讀內文，把提到的顏色、字體、圓角、間距寫成開頭的 YAML；內文保留 |
@@ -260,10 +263,14 @@ uv run --no-project --with playwright python -I <skill>/scripts/shoot.py <暫存
 | 「色碼要加引號」「參照要加引號」 | 加雙引號 |
 | 「找不到參照」 | 名稱打錯，或只寫在另一個模式裡；兩種模式都要有 |
 | 「要加單位」 | 補上 `px` |
-| 「已選按鈕和一般按鈕的底色、文字、邊框都相同」 | 給 `button-selected` 不同的底色 |
+| 「是半透明的」（`rgba()`） | 改成它疊在所在底色上看到的顏色，寫成 `#RRGGBB`；例如白底上的 12% 黑是 `#e0e0e0` |
+| 「看不懂顏色」（`#RRGGBBAA`、`transparent`、`oklch()` 等） | 換算成 `#RRGGBB`；帶透明度的取疊在所在底色上看到的顏色，`transparent` 就寫所在的底色。不要邊框時用 `borderWidth: 0px` |
+| 「看不懂長度」（`16px 24px`、`normal`、`50%` 等） | 只能寫一個長度：兩個值取中間（`16px 24px` 寫 `20px`）；`letterSpacing: normal` 寫 `0px` |
+| 「看不懂行高」（`150%`、`normal`） | 寫倍數：`150%` 寫 `1.5`，`normal` 寫 `1.5` |
 | 「對比只有 …」 | 調整訊息裡的顏色，直到不再警告；標「推算」的可以照提示直接指定 |
-| 「太接近 … 看不出選了哪一個」 | 把 `primary`（或 `button-selected` 的底色）調得和按鈕底色差更多 |
-| 「沒有看得見的邊框」 | 給該元件 `borderWidth` 與 `borderColor`，或不同的底色；陰影不算 |
+| 「太接近 … 看得出選了哪一個」 | 已自動加勾選符號，但仍不夠明顯：讓 `button-selected` 的底色和按鈕底色差更多 |
+| 「沒有看得見的邊框」 | 給該元件 `borderWidth` 與看得出來的 `borderColor`，或差更多的底色；陰影不算 |
 | 「超出範圍」 | 改成範圍內的值 |
-| 「回覆頁沒有這個元件」「不支援這個屬性」 | 查上面的表格；沒有對應的就刪掉 |
-| `--preview` 列出「沒有用到的名稱」 | 名稱打錯就改；自己寫的就刪掉或用上；使用者的檔案可以不管 |
+| 「回覆頁沒有這些元件」「不支援這些屬性」 | 查上面的表格；沒有對應的就刪掉 |
+| 「寫成清單或多行文字，沒有讀取」 | 改成一組「名稱: 值」 |
+| `--preview` 列出「沒有用到的名稱」 | 名稱打錯就改；自己寫的就刪掉或用上；使用者的檔案可以不管，但沒有用到的顏色要告訴他（正式建置也會列出） |

@@ -147,8 +147,16 @@ def _design_line(name: str, scheme: str | None) -> str:
     return f"外觀：{name}" + (f"，{SCHEMES[scheme]}" if scheme else "")
 
 
-def _preview_lines(design: Design) -> list[str]:
-    rows = [f"  {label}：{source}" for label, source in design.sources if source != BUILT_IN]
+def _look_lines(design: Design, preview: bool) -> list[str]:
+    """DESIGN.md 用在哪裡、哪些沒有用到。正式建置只說沒有用到的顏色。"""
+    if not preview:
+        colours = [name for name in design.unused if name.startswith("colors.")]
+        return [f"DESIGN.md 裡沒有用到的顏色：{'、'.join(colours)}"] if colours else []
+    uses = {}  # 來源: 頁面上的用途
+    for label, source in design.sources:
+        uses.setdefault(source, []).append(label)
+    uses.pop(BUILT_IN, None)
+    rows = [f"  {source}：{'、'.join(labels)}" for source, labels in uses.items()]
     return ["取自 DESIGN.md 或由它推算的部分（其餘是內建）：", *(rows or ["  （沒有）"]),
             f"DESIGN.md 裡沒有用到的名稱：{'、'.join(design.unused) or '（沒有）'}"]
 
@@ -241,8 +249,7 @@ def build_page(page_dir: Path, items_path: Path | None = None, out: Path | None 
             raw_design, look = _load_design(design_path, design_name)
             css, scheme = look.css, look.scheme
             warnings += look.warnings
-            if preview:
-                design_lines = _preview_lines(look)
+            design_lines = _look_lines(look, preview)
         design_lines.insert(0, _design_line(design_name, scheme))
         project = _project_design(page_dir) if design is None and design_path is None else None
         if project:

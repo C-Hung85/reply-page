@@ -116,6 +116,34 @@ def test_design_reference_example_is_clean():
     assert (look.warnings, look.unused, look.scheme) == ([], [], "auto")
 
 
+MESSAGE_CASES = {  # 看不懂的寫法: (設定, 表格要給的寫法)
+    "rgba": ({"colors": {"outline": "rgba(0, 0, 0, 0.12)"}}, "底色"),
+    "hex8": ({"colors": {"outline": "#11223344"}}, "底色"),
+    "transparent": ({"components": {"button": {"backgroundColor": "transparent"}}}, "底色"),
+    "padding": ({"components": {"card": {"padding": "16px 24px"}}}, "一個"),
+    "percent": ({"typography": {"body": {"lineHeight": "150%"}}}, "1.5"),
+    "normal": ({"typography": {"body": {"letterSpacing": "normal"}}}, "0px"),
+    "unit": ({"rounded": {"md": "8"}}, "px"),
+}
+
+
+@pytest.mark.parametrize("case", MESSAGE_CASES)
+def test_design_reference_explains_every_value_error(case):
+    """程式印的錯誤在參考檔找得到對應的一列，寫著改成什麼。"""
+    tokens, advice = MESSAGE_CASES[case]
+    with pytest.raises(rp_design.DesignError) as info:
+        resolve_design(tokens)
+    rows = {quoted: cells[0] for key, cells in _table("訊息").items() for quoted in re.findall(r"「([^」]+)」", key)}
+    found = [cell for quoted, cell in rows.items() if quoted in str(info.value)]
+    assert len(found) == 1 and advice in found[0], (str(info.value), found)
+
+
+def test_skill_md_says_what_to_do_with_a_file_that_fails():
+    text = SKILL.read_text(encoding="utf-8").split("**處理警告")[1].split("\n## ")[0]
+    for phrase in ("只改頁面資料夾裡的複本", "最接近", "不改使用者的原檔", "告訴使用者", "沒有用到的顏色"):
+        assert phrase in text, phrase
+
+
 def test_skill_md_trial_reading_comes_before_the_formal_build():
     flow = SKILL.read_text(encoding="utf-8").split("\n## 流程")[1].split("\n## ")[0]
     steps = re.findall(r"^(\d+)\. \*\*(.+?)\*\*", flow, re.M)

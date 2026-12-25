@@ -236,12 +236,12 @@ PAIRED = {"colors": {"light": {"background": "#ffffff"}, "dark": {"background": 
 
 @pytest.mark.parametrize("var, first, second, neither", [
     ("bg", "background", "surface", "#f6f7f9"),
-    ("surface", "surface-container", "surface", "#f6f7f9"),
+    ("surface", "surface-container", "surface", "#ffffff"),
     ("page-fg", "on-background", "on-surface", "#000000"),
     ("surface-fg", "on-surface", "on-background", "#000000"),
     ("page-muted", "on-surface-variant", None, "#565657"),
-    ("surface-muted", "on-surface-variant", None, "#565657"),
-    ("line", "outline", None, "#c5c6c7"),
+    ("surface-muted", "on-surface-variant", None, "#595959"),
+    ("line", "outline", None, "#cccccc"),
     ("accent", "primary", None, "#1a5fb4"),
     ("accent-fg", "on-primary", None, "#ffffff"),
     ("danger", "error", None, "#c0392b"),
@@ -706,16 +706,64 @@ def test_every_text_pair_is_checked(tokens, label):
     assert any("淺色模式" in w and label in w and "4.5:1" in w for w in resolve_design(tokens).warnings)
 
 
-def test_selected_button_must_stand_out():
+MARK = 'button[aria-pressed="true"]::before'
+FILLED = {"colors": {"background": "#eeeeee", "surface": "#ffffff", "on-surface": "#111111",
+                     "primary": "#1a5fb4", "on-primary": "#ffffff"},
+          "components": {"button": {"backgroundColor": "{colors.primary}", "textColor": "{colors.on-primary}"}}}
+
+
+def test_selected_style_is_swapped_when_buttons_are_filled_with_the_accent():
+    design = resolve_design(merge(FILLED, {"components": {"button": {"borderWidth": "2px", "borderStyle": "dashed"}}}))
+    found = css_vars(design, "light")
+    assert (found["btn-bg"], found["btn-fg"]) == ("#1a5fb4", "#ffffff")
+    assert (found["on-bg"], found["on-fg"], found["on-border"]) == ("#ffffff", "#1a5fb4", "2px dashed #1a5fb4")
+    assert MARK in design.css and 'content: "✓ " / "";' in design.css
+    assert design.warnings == [] and design.unused == []
+
+
+def test_values_set_for_the_selected_button_win_over_the_swap():
+    def on(**selected):
+        design = resolve_design(merge(FILLED, {"components": {"button-selected": selected}}))
+        found = css_vars(design, "light")
+        assert MARK in design.css
+        return (found["on-bg"], found["on-fg"], found["on-border"]), design.warnings
+    assert on(borderColor="#ff0000") == (("#ffffff", "#1a5fb4", "1px solid #ff0000"), [])
+    assert on(textColor="#000000")[0] == ("#ffffff", "#000000", "1px solid #1a5fb4")
+    # 指定的文字在對調後的底色上讀不清楚：不對調，靠勾選符號，並警告
+    colours, warnings = on(textColor="#ffffff")
+    assert colours == ("#1a5fb4", "#ffffff", "1px solid #1a5fb4")
+    assert len(warnings) == 1 and "3:1" in warnings[0] and "勾選符號" in warnings[0]
+    colours, warnings = on(backgroundColor="#2266bb", textColor="#ffffff")
+    assert colours[0] == "#2266bb" and len(warnings) == 1
+    assert "淺色模式" in warnings[0] and "已選按鈕" in warnings[0] and "勾選符號" in warnings[0]
+
+
+def test_identical_button_styles_are_no_longer_an_error():
     same = {"textColor": "#000000", "backgroundColor": "#ffffff", "borderColor": "#000000"}
-    message = design_error({"components": {"button": same, "button-selected": same}})
-    assert "button-selected" in message and "淺色模式" in message
-    # 看不見的邊框不算差別
-    hidden = {"button": {**same, "borderWidth": "0"}, "button-selected": {**same, "borderColor": "#ff0000"}}
-    assert "button-selected" in design_error({"components": hidden})
-    design = resolve_design({"components": {
-        "button": same, "button-selected": {**same, "backgroundColor": "#dddddd"}}})
-    assert any("已選按鈕" in w and "3:1" in w for w in design.warnings)
+    design = resolve_design({"components": {"button": same, "button-selected": same}})
+    assert MARK in design.css
+    assert len([w for w in design.warnings if "勾選符號" in w]) == 2  # 兩種模式
+
+
+def test_the_swap_is_decided_per_mode_and_the_mark_is_shared():
+    design = resolve_design({"colors": {
+        "light": {"background": "#ffffff", "on-surface": "#111111", "primary": "#ffd54f"},
+        "dark": {"background": "#111111", "on-surface": "#eeeeee", "primary": "#ffd54f"}}})
+    assert css_vars(design, "light")["on-bg"] == "#111111"
+    assert css_vars(design, "dark")["on-bg"] == "#ffd54f"
+    assert design.css.count(MARK) == 1 and design.css.index(MARK) > design.css.index("@media")
+
+
+@pytest.mark.parametrize("tokens", [
+    {}, {"typography": {"body": {"fontSize": "18px"}}}, PAIRED,
+    {"colors": {"background": "#ffffff", "primary": "#1a5fb4"}},
+    {"components": {"button-selected": {"backgroundColor": "#1a5fb4", "textColor": "#ffffff"}}}])
+def test_clearly_different_buttons_get_no_mark(tokens):
+    design = resolve_design(tokens)
+    if "button-selected" in tokens.get("components", {}):
+        assert css_vars(design, "light")["on-bg"] == "#1a5fb4" and MARK in design.css  # 深色模式不夠清楚
+    else:
+        assert MARK not in design.css
 
 
 def test_required_mark_is_readable_on_dark_cards():
@@ -734,16 +782,17 @@ def test_unused_and_unknown():
         "motion": {"fast": "1s"},
         "components": {"button": {"textColor": "{colors.secondary}", "height": "20px"},
                        "tooltip": {"textColor": "#ffffff"}}})
-    assert design.unused == ["colors.tertiary", "typography.body.fontFeature", "motion.fast",
-                             "components.button.height", "components.tooltip.textColor"]
+    assert design.unused == ["colors.tertiary", "typography.body.fontFeature", "motion",
+                             "components.button.height", "components.tooltip"]
     assert len(design.warnings) == 2
-    assert "components.button.height" in design.warnings[0]
-    assert "components.tooltip" in design.warnings[1]
+    unknown, unsupported = design.warnings
+    assert "components.tooltip" in unknown and all(name in unknown for name in COMPONENTS)
+    assert "components.button.height" in unsupported and "references/design.md" in unsupported
 
 
 def test_values_without_content_are_listed_as_unused():
     design = resolve_design({"omitted": None, "typography": {"body": {"fontFamily": None}}})
-    assert design.unused == ["typography.body.fontFamily"] and "body-font" not in css_vars(design, "light")
+    assert design.unused == ["typography.body"] and "body-font" not in css_vars(design, "light")
 
 
 def test_empty_text_group_falls_through_to_the_next_name():
@@ -868,7 +917,8 @@ def edge_warnings(tokens):
     return [w for w in resolve_design(tokens).warnings if "看不出範圍" in w]
 
 
-PLAIN = {"colors": {"background": "#eeeeee", "surface": "#ffffff", "on-surface": "#111111", "outline": "#777777"}}
+PLAIN = {"colors": {"background": "#dddddd", "surface": "#ffffff", "on-surface": "#111111", "outline": "#777777"},
+         "components": {"notice": {"backgroundColor": "#7a5c00", "textColor": "#ffffff"}}}
 
 
 def with_component(name, **properties):
@@ -888,7 +938,7 @@ def test_invisible_edges_are_reported(name, properties):
 
 
 @pytest.mark.parametrize("name", ["button", "input"])
-@pytest.mark.parametrize("background, place", [("#eeeeee", "頁面"), ("#fff3cd", "提示框")])
+@pytest.mark.parametrize("background, place", [("#dddddd", "頁面"), ("#7a5c00", "提示框")])
 def test_invisible_edges_on_the_page_and_in_notices(name, background, place):
     found = edge_warnings(with_component(name, borderWidth="0", backgroundColor=background))
     assert len(found) == 1 and place in found[0] and "卡片" not in found[0]
@@ -917,7 +967,7 @@ def test_invisible_edges_are_checked_in_each_mode():
 
 @pytest.mark.parametrize("tokens", [
     {}, {"typography": {"body": {"fontFamily": "Georgia, serif"}}}, PLAIN, PAIRED,
-    with_component("button", borderWidth="0", backgroundColor="#dddddd"),
+    with_component("button", borderWidth="0", backgroundColor="#999999"),
 ])
 def test_visible_edges_are_not_reported(tokens):
     assert edge_warnings(tokens) == []
@@ -939,3 +989,71 @@ def test_field_hint_keeps_the_built_in_colour_without_field_colours():
     design = resolve_design({"rounded": {"md": "4px"}})
     assert css_vars(design, "light")["input-hint"] == "#616569"
     assert css_vars(design, "dark")["input-hint"] == "#aaadb1"
+
+
+@pytest.mark.parametrize("name", ["button", "input"])
+def test_nearly_invisible_edges_are_reported(name):
+    # 底色 #f2f2f2 對白色卡片 1.1:1，邊框 #eeeeee 1.2:1 以下
+    found = edge_warnings(with_component(name, backgroundColor="#f2f2f2", borderColor="#ececec"))
+    assert len(found) == 1 and "卡片" in found[0] and "頁面" not in found[0]
+    # 邊框和自己的底色相同、和卡片不同時，看得出範圍
+    assert edge_warnings(with_component(name, backgroundColor="#f2f2f2", borderColor="#999999")) == []
+    assert edge_warnings(with_component(name, backgroundColor="#aaaaaa", borderColor="#aaaaaa")) == []
+    # 底色不同就看得出範圍，不需要邊框
+    assert edge_warnings(with_component(name, backgroundColor="#bbbbbb", borderWidth="0")) == []
+
+
+@pytest.mark.parametrize("tokens", [
+    {"colors": {"background": "#ffffff", "on-surface": "#cccccc"}},
+    {"colors": {"background": "#101010", "on-surface": "#303030"}},
+    {"components": {"button": {"borderStyle": "dashed"}}}])
+def test_derived_and_built_in_outlines_are_not_reported(tokens):
+    assert edge_warnings(tokens) == []
+
+
+def test_readability_warnings_come_first():
+    design = resolve_design({
+        "version": "beta", "typography": {"body": {"fontSize": "40px"}},
+        "colors": {"background": "#ffffff", "on-background": "#999999", "outline": "#ffffff"},
+        "components": {"tooltip": {"textColor": "#fff"}, "popover": {"textColor": "#fff"},
+                       "card": {"height": "1px", "size": "2px"}, "input": {"height": "3px"}}})
+    kinds = ["對比" in w or "看不出範圍" in w for w in design.warnings]
+    assert kinds == sorted(kinds, reverse=True) and any(kinds) and not all(kinds)
+    [unknown] = [w for w in design.warnings if "tooltip" in w]
+    assert "components.popover" in unknown
+    [unsupported] = [w for w in design.warnings if "components.card.height" in w]
+    assert "components.card.size" in unsupported and "components.input.height" in unsupported
+
+
+def test_wholly_unused_groups_are_collapsed():
+    design = resolve_design({
+        "colors": {"primary": "#1a5fb4", "neutral": "#888888", "brand": {"a": "#111111", "deep": {"b": "#222222"}}},
+        "typography": {"body": {"fontSize": "16px", "x": "1"}, "body-sm": {"fontSize": "13px", "fontWeight": "400"}},
+        "rounded": {"xl": "20px", "xxl": "30px"}})
+    assert design.unused == ["colors.neutral", "colors.brand", "typography.body.x", "typography.body-sm",
+                             "rounded.xl", "rounded.xxl"]  # 五個主要區塊本身不收合
+
+
+@pytest.mark.parametrize("body, name", [
+    ("colors:\n- a\n", "colors"), ("colors:\n  - a: 1\n", "colors"), ("typography: [a, b]\n", "typography"),
+    ("rounded: |\n  md 8px\n", "rounded"), ("# x\ncomponents: >-\n  a\n", "components")])
+def test_sections_that_cannot_be_read_are_reported(body, name):
+    design = resolve_design(parse_design(doc(body)))
+    assert len(design.warnings) == 1 and design.warnings[0].startswith(name) and "清單" in design.warnings[0]
+
+
+def test_empty_sections_and_other_lists_are_not_reported():
+    body = "colors:\nomitted:\n- section: x\ndescription: |\n  text\nrounded:\n  md: [a]\n"
+    design = resolve_design(parse_design(doc(body)))
+    assert design.warnings == [] and design.unused == ["rounded.md"]  # 清單沒有值可用
+
+
+def test_cards_keep_their_colour_when_only_the_accent_is_set():
+    design = resolve_design({"colors": {"primary": "#7a1f5c"}})
+    found = css_vars(design, "light")
+    assert (found["bg"], found["surface"], found["card-bg"], found["btn-bg"]) == ("#f6f7f9", "#ffffff", "#ffffff", "#ffffff")
+    assert dict(design.sources)["卡片的底色"] == "內建"
+    dark = resolve_design({"colors": {"dark": {"primary": "#6ea8fe"}}})
+    assert css_vars(dark, "light")["card-bg"] == "#1e2227"
+    # 有寫頁面底色時，卡片跟著它
+    assert light({"colors": {"background": "#f6f7f9"}})["card-bg"] == "#f6f7f9"

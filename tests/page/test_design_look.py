@@ -12,6 +12,7 @@ pytestmark = pytest.mark.page
 FIXTURES = Path(__file__).resolve().parents[1] / "fixtures"
 LOW = (FIXTURES / "design_low.md").read_text(encoding="utf-8")
 HIGH = (FIXTURES / "design_high.md").read_text(encoding="utf-8")
+FILLED = '  button:\n    backgroundColor: "{colors.primary}"\n    textColor: "#ffffff"\n'  # 已選按鈕會加勾選符號
 DESIGNS = {
     "built-in": "",
     "low": LOW, "high": HIGH,
@@ -19,11 +20,13 @@ DESIGNS = {
     "high-560": HIGH.replace("page-width: 960px", "page-width: 560px"),
     # 內距最小、圓角最大
     "tight": LOW.replace("md: 0px", "md: 32px").replace("lg: 0px", "lg: 32px").replace("pill: 0px", "pill: 9999px"),
+    "low-filled": LOW.replace("  button:\n", FILLED), "high-filled": HIGH.replace("  button:\n", FILLED),
 }
 SCREENS = [(name, width) for name in ("built-in", "low", "high") for width in (1280, 375, 320)] + [
     # 700 是左右並排的最小視窗寬度
     ("low-960", 1280), ("high-560", 1280), ("high", 700),
-    ("tight", 1280), ("tight", 320)]
+    ("tight", 1280), ("tight", 320),
+    ("low-filled", 320), ("high-filled", 1280), ("high-filled", 700), ("high-filled", 375), ("high-filled", 320)]
 
 
 @pytest.fixture(scope="module")
@@ -399,6 +402,41 @@ def test_viewer_at_the_limits(look, design, width):
 def test_limit_designs_have_no_range_warnings():
     for design in filter(None, DESIGNS.values()):
         assert [w for w in resolve_design(parse_design(design)).warnings if "超出範圍" in w] == []
+
+
+MARK = """e => getComputedStyle(e, "::before").content"""
+
+
+@pytest.mark.parametrize("design", ["low-filled", "high-filled"])
+@pytest.mark.parametrize("width", [375, 320])
+def test_check_mark_fits_on_every_kind_of_selected_button(look, design, width):
+    p = look(DESIGNS[design], width)
+    p.evaluate("""() => { for (const [id, choice] of [["pick", "opt:a"], ["stack", "opt:a"], ["side", "layout"], ["plain-2", "verify"]])
+      RP.setReply(id, { choice });
+      RP.refresh();
+      document.querySelectorAll(".card").forEach(card => card.setAttribute("data-expanded", "1")); }""")
+    settle(p)
+    selected = p.locator('.wrap button[aria-pressed="true"]').filter(visible=True)
+    assert selected.count() >= 6
+    for iid in ("pick", "stack", "side", "plain-2", "answered"):
+        assert p.locator(f'[data-id="{iid}"] button[data-choice][aria-pressed="true"]').filter(visible=True).count() >= 1, iid
+    for button in selected.all():
+        assert "✓" in button.evaluate(MARK)
+        plain, chosen = styles(p, PLAIN, ["background-color"]), button.evaluate("e => getComputedStyle(e).backgroundColor")
+        assert chosen != plain["background-color"]
+    assert p.evaluate(PROBLEMS, ".wrap") == []
+    assert p.locator(PLAIN).evaluate(MARK) == "none"
+    # 讀屏讀到的名稱沒有符號，選取狀態由 aria-pressed 表示
+    assert p.locator('[data-id="answered"]').get_by_role("button", name="核准", exact=True, pressed=True).count() == 1
+    open_viewer(p, "stack", "single")
+    marked = p.locator('#rp-viewer button[aria-pressed="true"]').filter(visible=True)
+    assert marked.count() >= 2 and all("✓" in b.evaluate(MARK) for b in marked.all())
+    close_viewer(p)
+
+
+def test_no_check_mark_when_the_fills_are_clearly_different(look):
+    for design in ("built-in", "high"):
+        assert look(DESIGNS[design]).locator(SELECTED).evaluate(MARK) == "none"
 
 
 ORDER = """() => [...document.querySelectorAll(".card")].map(card => {
