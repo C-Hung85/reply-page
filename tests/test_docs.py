@@ -1,4 +1,5 @@
 """SKILL.md 與參考檔是 agent 照著做的規則：檢查重要的幾條沒有遺失，名稱與範圍和程式一致。"""
+import json
 import re
 from pathlib import Path
 
@@ -132,3 +133,11 @@ def test_skill_md_covers_designs_and_layout_requests():
                    "rounds/r<n>/DESIGN.md", "「回覆頁要改版面」"):
         assert phrase in text, phrase
     assert re.search(r"^\| `layout` \|", text, re.M)
+
+
+def test_documented_preview_job_uses_no_page_internals():
+    text = DESIGN_REFERENCE.read_text(encoding="utf-8")
+    [job] = re.findall(r"^```json\n(.*?)^```$", text, re.M | re.S)
+    shots = json.loads(job)["shots"]
+    assert [shot["name"] for shot in shots] == ["1280", "375"]
+    assert all(shot["path"] == "/preview.html" and shot["full_page"] and "eval" not in shot for shot in shots)

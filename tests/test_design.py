@@ -921,3 +921,21 @@ def test_invisible_edges_are_checked_in_each_mode():
 ])
 def test_visible_edges_are_not_reported(tokens):
     assert edge_warnings(tokens) == []
+
+
+def test_field_hint_follows_the_field_colours():
+    card = {"card": {"textColor": "#ff0000", "backgroundColor": "#000000"}}
+    found = light({"colors": {"background": "#ffffff", "on-surface": "#000000"}, "components": card})
+    assert found["input-hint"] == mixed("#000000", "#ffffff", 65)
+    field = {"input": {"textColor": "#666666", "backgroundColor": "#ffffff"}}
+    design = resolve_design({"components": field})
+    for mode in ("light", "dark"):
+        assert css_vars(design, mode)["input-hint"] == mixed("#666666", "#ffffff", 90)
+    assert design.warnings == []
+    assert ("欄位的提示文字顏色", "推算") in design.sources
+
+
+def test_field_hint_keeps_the_built_in_colour_without_field_colours():
+    design = resolve_design({"rounded": {"md": "4px"}})
+    assert css_vars(design, "light")["input-hint"] == "#616569"
+    assert css_vars(design, "dark")["input-hint"] == "#aaadb1"

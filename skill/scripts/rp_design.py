@@ -128,14 +128,14 @@ BUILT_IN_COLOURS = {  # template.html 的顏色
         "bg": "#f6f7f9", "surface": "#ffffff", "page-fg": "#1d2329", "page-muted": "#5d6874",
         "surface-fg": "#1d2329", "surface-muted": "#5d6874", "line": "#d5dae0",
         "accent": "#1a5fb4", "accent-fg": "#ffffff", "danger": "#c0392b", "stale": "#d9822b",
-        "notice-fg": "#6b4e00", "notice-bg": "#fff3cd", "del-fg": "#8a1c1c", "del-bg": "#fbd5d5",
+        "input-hint": "#616569", "notice-fg": "#6b4e00", "notice-bg": "#fff3cd", "del-fg": "#8a1c1c", "del-bg": "#fbd5d5",
         "ins-fg": "#14561f", "ins-bg": "#cdeccd"},
     "dark": {
         "bg": "#14171a", "surface": "#1e2227", "page-fg": "#e6e9ec", "page-muted": "#9aa5b1",
         "surface-fg": "#e6e9ec", "surface-muted": "#9aa5b1", "line": "#38404a",
         # template.html 是 #c0392b，在深色卡片上對比不到 4.5；這裡用較淺的紅色
         "accent": "#6ea8fe", "accent-fg": "#0b1220", "danger": "#ff8a80", "stale": "#d9822b",
-        "notice-fg": "#ffe6a0", "notice-bg": "#4a3b10", "del-fg": "#ffd0d0", "del-bg": "#5a2323",
+        "input-hint": "#aaadb1", "notice-fg": "#ffe6a0", "notice-bg": "#4a3b10", "del-fg": "#ffd0d0", "del-bg": "#5a2323",
         "ins-fg": "#cdf3d3", "ins-bg": "#1f4d2a"},
 }
 
@@ -197,13 +197,14 @@ COLOUR_LABELS = {
     "surface-muted": "放大畫面圖框的次要文字顏色", "line": "分隔線的顏色", "accent": "強調色",
     "accent-fg": "強調色上的文字顏色", "danger": "必填標記的顏色", "card-muted": "卡片的次要文字顏色",
     "who-btn-fg": "「修改姓名」按鈕的文字顏色", "notice-btn-fg": "姓名提示框裡按鈕的文字顏色",
-    "notice-input-fg": "姓名提示框裡欄位的文字顏色",
+    "notice-input-fg": "姓名提示框裡欄位的文字顏色", "input-hint": "欄位的提示文字顏色",
     **{var: f"{COMPONENTS[name].label}的{_PROPERTY_LABELS[prop]}"
        for (name, prop), (var, _) in COMPONENT_COLOURS.items()},
     "answered": "已回覆的卡片左側線的顏色", "stale": "需重新回覆的卡片左側線的顏色",
 }
 
-TEXT_PAIRS = (  # (文字, 底色)。頁首的控制項和按鈕、欄位同色，不另外列
+TEXT_PAIRS = (  # (文字, 底色)。頁首的控制項和按鈕、欄位同色，不另外列；
+    # 欄位的提示文字由欄位文字推算，欄位文字達標時它也達標
     ("page-fg", "bg"), ("page-muted", "bg"), ("title-fg", "bg"), ("group-fg", "bg"),
     ("card-fg", "card-bg"), ("card-muted", "card-bg"), ("question-fg", "card-bg"),
     ("accent", "card-bg"), ("danger", "card-bg"), ("surface-fg", "surface"),
@@ -668,6 +669,8 @@ class _Resolver:
             colours["card-muted"] = colours["surface-muted"]
         else:
             colours["card-muted"] = _muted(colours["card-fg"], colours["card-bg"])
+        if any(colours[name].source != BUILT_IN for name in ("input-fg", "input-bg")):
+            colours["input-hint"] = _muted(colours["input-fg"], colours["input-bg"])
         styled = any(colour.source != BUILT_IN for colour in colours.values())
         for var, (follows, default) in HEADER_CONTROLS.items():
             colours[var] = colours[follows if styled else default]

@@ -1,4 +1,5 @@
 """頁面樣式的 CSS 變數與外觀槽。"""
+import base64
 import re
 import sys
 from pathlib import Path
@@ -7,7 +8,7 @@ import pytest
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "skill" / "scripts"))
 
-from rp_design import NAMED_COLOURS, resolve_design  # noqa: E402
+from rp_design import NAMED_COLOURS, contrast, resolve_design  # noqa: E402
 
 TEMPLATE = Path(__file__).resolve().parents[2] / "skill" / "template.html"
 SLOT = '<style id="rp-design">/*__RP_DESIGN__*/</style>'
@@ -21,7 +22,7 @@ COMPONENTS = {
     "question": f"fg {TEXT}",
     "btn": f"fg bg border radius shadow {TEXT}",
     "on": "fg bg border shadow",
-    "input": "fg bg border radius",
+    "input": "fg hint bg border radius",
     "notice": "fg bg border radius",
     "del": "fg bg",
     "ins": "fg bg",
@@ -108,3 +109,39 @@ def test_named_colours_match_the_browser(browser_page):
     }))""", list(NAMED_COLOURS))
     assert found == NAMED_COLOURS
     assert len(NAMED_COLOURS) == 148
+
+
+WARM = {"colors": {"background": "#f4ecdc", "on-surface": "#3b2f24"}}  # 固定淺色；65% 只有 4.0:1
+
+
+@pytest.mark.parametrize("tokens, scheme, expected", [
+    (None, "light", "#616569"), (None, "dark", "#aaadb1"),
+    ({}, "light", "#616569"), ({}, "dark", "#aaadb1"),
+    (WARM, "light", "#73685b"), (WARM, "dark", "#73685b")])
+def test_field_hint_is_readable(browser_page, tokens, scheme, expected):
+    """欄位的提示文字不靠透明度變淡，對欄位底色至少 4.5:1。"""
+    css = "" if tokens is None else resolve_design(tokens).css
+    browser_page.emulate_media(color_scheme=scheme)
+    browser_page.set_content(TEMPLATE.read_text(encoding="utf-8").replace("/*__RP_DESIGN__*/", css))
+    browser_page.evaluate("""() => {
+      const area = document.createElement("textarea");
+      area.id = "probe";
+      area.placeholder = "\u2588".repeat(8);  // 實心方塊：字的中央就是畫出來的顏色
+      area.style.cssText = "font: 40px/1 monospace; padding: 0; border: 0; width: 400px; height: 60px";
+      document.body.prepend(area);
+    }""")
+    # getComputedStyle 在 Chromium 讀不到 ::placeholder 的樣式，改看截圖的像素
+    shot = base64.b64encode(browser_page.locator("#probe").screenshot()).decode("ascii")
+    hint, back = browser_page.evaluate("""async shot => {
+      const image = new Image();
+      image.src = "data:image/png;base64," + shot;
+      await image.decode();
+      const canvas = document.createElement("canvas");
+      canvas.width = image.width; canvas.height = image.height;
+      const draw = canvas.getContext("2d");
+      draw.drawImage(image, 0, 0);
+      return [[30, 20], [image.width - 40, 20]].map(([x, y]) =>
+        "#" + [...draw.getImageData(x, y, 1, 1).data].slice(0, 3).map(n => n.toString(16).padStart(2, "0")).join(""));
+    }""", shot)
+    assert hint == expected
+    assert contrast(hint, back) >= 4.5

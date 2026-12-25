@@ -2,6 +2,7 @@
 import pytest
 
 from build import build_page
+from shots_helpers import add_shots
 
 pytestmark = pytest.mark.page
 
@@ -89,3 +90,23 @@ def test_formal_page_has_no_preview_notice(open_page):
     assert p.locator("#rp-export").is_visible()
     assert {"use" if c == "db" else c for c in p.evaluate("calls")} >= {
         "use", "getItem", "online", "visibilitychange", "beforeunload"}
+
+
+@pytest.mark.parametrize("preview", [True, False])
+def test_only_preview_loads_every_image_at_once(browser_page, tmp_page, edit_items, preview):
+    """預覽的整頁截圖要看得到最下面的圖；正式頁面仍等接近畫面才載入。"""
+    def tall(data):
+        item = {"type": "approve", "group": data["groups"][0]["id"], "where": "p", "question": "Q",
+                "before": "舊", "after": "新"}
+        data["items"] = [{**item, "id": f"f-{i}"} for i in range(20)] + [
+            {**item, "id": "last", "images": [{"src": "img.png", "caption": "圖"}]}]
+    edit_items(tall)
+    add_shots(tmp_page, "last")
+    p = browser_page
+    p.goto(build_page(tmp_page, preview=preview).html_path.resolve().as_uri())
+    last = p.locator('[data-id="last"]')
+    assert last.bounding_box()["y"] > 3000
+    shots, image = last.locator(".rp-shot img"), last.locator(".rp-images img")
+    assert shots.count() == 2 and image.count() == 1
+    assert [bool(e.get_attribute("src")) for e in shots.all()] == [preview] * 2
+    assert (image.get_attribute("loading") == "lazy") is not preview

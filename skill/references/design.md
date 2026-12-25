@@ -233,11 +233,9 @@ components:
   "sides": { "preview": "file:///<頁面資料夾的絕對路徑>" },
   "shots": [
     { "name": "1280", "path": "/preview.html", "viewport": [1280, 900], "full_page": true, "scale": 1,
-      "steps": [{ "click": "[data-choice=layout] >> nth=0" }],
-      "eval": "document.querySelectorAll('.rp-shots').forEach(e => e.rpLoad())" },
+      "steps": [{ "click": "[data-choice=layout] >> nth=0" }] },
     { "name": "375", "path": "/preview.html", "viewport": [375, 812], "full_page": true, "scale": 1,
-      "steps": [{ "click": "[data-choice=layout] >> nth=0" }],
-      "eval": "document.querySelectorAll('.rp-shots').forEach(e => e.rpLoad())" }
+      "steps": [{ "click": "[data-choice=layout] >> nth=0" }] }
   ]
 }
 ```
@@ -246,7 +244,7 @@ components:
 uv run --no-project --with playwright python -I <skill>/scripts/shoot.py <暫存>/look-light.json
 ```
 
-- `steps` 選一個按鈕，才看得到「已選」的樣子；`eval` 載入全部截圖。兩個都不用改。
+- `steps` 選一個按鈕，才看得到「已選」的樣子，不用改。預覽頁會直接載入全部圖片，整頁截圖裡看得到下方的圖。
 - 跟著系統切換的設計，另存一份 `look-dark.json`，把 `out` 和 `color_scheme` 改成深色（`look-dark`、`dark`）再截一次。
 - 重截前先刪掉舊的 `look-light`、`look-dark`。頁面太長而失敗時，把 `full_page` 改成 `false`，`viewport` 的高改成 3000。
 - 沒有 Edge、Chrome 或 Playwright 時，用手邊的瀏覽器工具開 `preview.html`，切換到同樣的寬度與深淺模式。

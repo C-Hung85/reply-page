@@ -29,7 +29,7 @@
   --btn-fg: var(--surface-fg); --btn-bg: var(--surface); --btn-border: 1px solid var(--line); --btn-radius: 8px; --btn-shadow: none;
   --btn-font: var(--body-font); --btn-size: var(--body-size); --btn-weight: var(--body-weight); --btn-lh: var(--body-lh); --btn-ls: var(--body-ls);
   --on-fg: var(--accent-fg); --on-bg: var(--accent); --on-border: 1px solid var(--accent); --on-shadow: var(--btn-shadow);
-  --input-fg: var(--surface-fg); --input-bg: var(--surface); --input-border: 1px solid var(--line); --input-radius: 8px;
+  --input-fg: var(--surface-fg); --input-hint: #616569; --input-bg: var(--surface); --input-border: 1px solid var(--line); --input-radius: 8px;
   --textarea-radius: 8px;
   --notice-fg: #6b4e00; --notice-bg: #fff3cd; --notice-border: 0 solid var(--line); --notice-radius: 8px; --sync-radius: 6px;
   --del-fg: #8a1c1c; --del-bg: #fbd5d5; --ins-fg: #14561f; --ins-bg: #cdeccd;
@@ -40,7 +40,7 @@
 @media (prefers-color-scheme: dark) {
   :root {
     --bg: #14171a; --surface: #1e2227; --page-fg: #e6e9ec; --page-muted: #9aa5b1; --line: #38404a;
-    --accent: #6ea8fe; --accent-fg: #0b1220; --notice-fg: #ffe6a0; --notice-bg: #4a3b10;
+    --accent: #6ea8fe; --accent-fg: #0b1220; --input-hint: #aaadb1; --notice-fg: #ffe6a0; --notice-bg: #4a3b10;
     --del-fg: #ffd0d0; --del-bg: #5a2323; --ins-fg: #cdf3d3; --ins-bg: #1f4d2a;
   }
 }
@@ -89,7 +89,7 @@ button[aria-pressed="true"] { color: var(--on-fg); background: var(--on-bg); bor
 button:focus-visible, input:focus-visible, textarea:focus-visible { outline: 3px solid var(--accent); outline-offset: 1px; }
 input[type=text] { max-width: 100%; min-height: 44px; padding: 6px 10px; color: var(--input-fg); background: var(--input-bg); border: var(--input-border); border-radius: var(--input-radius); }
 textarea { width: 100%; min-height: 64px; padding: 8px 10px; color: var(--input-fg); background: var(--input-bg); border: var(--input-border); border-radius: var(--textarea-radius); resize: vertical; }
-textarea::placeholder { color: var(--input-fg); opacity: .7; }
+textarea::placeholder { color: var(--input-hint); opacity: 1; }
 #rp-identity button { color: var(--notice-btn-fg); }
 #rp-identity input { color: var(--notice-input-fg); }
 .group-head { display: flex; justify-content: space-between; align-items: baseline; margin-top: 22px; border-bottom: var(--group-border); }
@@ -497,7 +497,7 @@ summary { cursor: pointer; min-height: 32px; padding: 4px 0; }
     var fig = el("figure");
     var src = img.src || "";
     if (/^data:image\//i.test(src) || isHttps(src)) {
-      var im = el("img", { alt: img.caption || "", loading: "lazy" });
+      var im = el("img", { alt: img.caption || "", loading: PREVIEW ? "eager" : "lazy" });
       if (isHttps(src)) im.setAttribute("referrerpolicy", "no-referrer");
       im.addEventListener("error", function () {
         var broken = el("div", { class: "rp-broken" }, [STR.imageFail]);
@@ -555,8 +555,8 @@ summary { cursor: pointer; min-height: 32px; padding: 4px 0; }
   if (wideQuery.addEventListener) wideQuery.addEventListener("change", onWidthChange);
   else wideQuery.addListener(onWidthChange);
 
-  // 圖片等截圖區接近畫面時才填入 src；不支援 IntersectionObserver 時直接載入
-  var shotObserver = window.IntersectionObserver ? new IntersectionObserver(function (entries) {
+  // 圖片等截圖區接近畫面時才填入 src；預覽（整頁截圖要完整）或不支援 IntersectionObserver 時直接載入
+  var shotObserver = !PREVIEW && window.IntersectionObserver ? new IntersectionObserver(function (entries) {
     entries.forEach(function (en) {
       if (!en.isIntersecting) return;
       shotObserver.unobserve(en.target);
